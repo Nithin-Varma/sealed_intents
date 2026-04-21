@@ -45,13 +45,16 @@ mod circuits {
         ];
 
         // Find the highest bid. Strict > means first submitter wins ties.
+        // Track lo/hi separately as u128 (Copy) to avoid moving out of the array.
         let mut best_fill = bids[0].fill_amount;
-        let mut best_bidder = bids[0].bidder;
+        let mut best_low = bids[0].bidder.lo;
+        let mut best_high = bids[0].bidder.hi;
 
         for i in 1..10 {
             if bids[i].fill_amount > best_fill {
                 best_fill = bids[i].fill_amount;
-                best_bidder = bids[i].bidder;
+                best_low = bids[i].bidder.lo;
+                best_high = bids[i].bidder.hi;
             }
         }
 
@@ -60,7 +63,7 @@ mod circuits {
         let mut final_fill = 0u64;
 
         if best_fill >= min_fill {
-            winner = best_bidder;
+            winner = SerializedSolanaPublicKey { lo: best_low, hi: best_high };
             final_fill = best_fill;
         }
 

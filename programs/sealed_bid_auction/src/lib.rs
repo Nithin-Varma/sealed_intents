@@ -1,4 +1,6 @@
 use anchor_lang::prelude::*;
+use anchor_spl::associated_token::AssociatedToken;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 use arcium_anchor::prelude::*;
 use arcium_client::idl::arcium::types::CallbackAccount;
 
@@ -9,28 +11,36 @@ const MAX_BIDS: usize = 10;
 /// Only one computation definition — for the single batch MPC at settlement.
 const COMP_DEF_OFFSET_DETERMINE_WINNER: u32 = comp_def_offset("determine_winner");
 
+/// After the winner is revealed, they have this many seconds to execute the swap
+/// before the user can reclaim their deposited tokens.
+const EXECUTION_WINDOW: i64 = 120; 
+
 // ── IntentAccount byte layout (including 8-byte Anchor discriminator) ────────
-// [0..8]    discriminator
-// [8]       bump: u8
-// [9..41]   user: Pubkey
-// [41..49]  amount_in: u64
-// [49..57]  end_time: i64
-// [57]      bid_count: u8
-// [58]      status: IntentStatus
-// [59..91]  winner: [u8; 32]
-// [91..99]  fill_amount: u64
-// [99..131] user_pubkey: [u8; 32]   (X25519 ephemeral key for min_fill ECDH)
+// [0..8]     discriminator
+// [8]        bump: u8
+// [9..41]    user: Pubkey
+// [41..49]   amount_in: u64
+// [49..57]   end_time: i64
+// [57]       bid_count: u8
+// [58]       status: IntentStatus
+// [59..91]   winner: [u8; 32]
+// [91..99]   fill_amount: u64
+// [99..131]  user_pubkey: [u8; 32]   (X25519 ephemeral key for min_fill ECDH)
 // [131..147] min_fill_nonce: u128
-// [147..179] enc_min_fill: [u8; 32]
+// [147..179] enc_min_fill: [u8; 32]  ← ENC_MIN_FILL_OFFSET (must not move)
+// [179..211] token_in_mint: Pubkey
+// [211..243] token_out_mint: Pubkey
+// [243..251] execution_deadline: i64
+// [251]      vault_bump: u8
 const ENC_MIN_FILL_OFFSET: u32 = 147;
 
 // ── BidAccount byte layout ────────────────────────────────────────────────────
-// [0..8]    discriminator
-// [8]       bump: u8
-// [9..41]   intent: Pubkey
-// [41..73]  solver: Pubkey
-// [73]      bid_index: u8
-// [74..106] solver_pubkey: [u8; 32]  (X25519 ephemeral key for ECDH)
+// [0..8]     discriminator
+// [8]        bump: u8
+// [9..41]    intent: Pubkey
+// [41..73]   solver: Pubkey
+// [73]       bid_index: u8
+// [74..106]  solver_pubkey: [u8; 32]  (X25519 ephemeral key for ECDH)
 // [106..122] nonce: u128
 // [122..154] enc_solver_lo: [u8; 32]
 // [154..186] enc_solver_hi: [u8; 32]
@@ -44,8 +54,13 @@ declare_id!("4AMDarV7NTzJBgwTHmocFiKe9DrVHQKCSEcaKpztwGTd");
 pub enum IntentStatus {
     Open,
     BiddingClosed,
+    /// MPC computation is in-flight. Prevents double-determination.
+    Determining,
     Settled,
-    Failed, // All bids were below the user's hidden min_fill
+    /// Swap executed — winner deposited token_out, received token_in.
+    Executed,
+    /// All bids were below the user's hidden min_fill, or winner never executed.
+    Failed,
 }
 
 #[arcium_program]
@@ -60,21 +75,25 @@ pub mod sealed_bid_auction {
 
     // ── create_intent ─────────────────────────────────────────────────────────
 
-    /// User opens a swap intent. No MPC needed — intent state is initialised
-    /// immediately. The user's minimum acceptable fill amount is kept private:
-    /// they encrypt it client-side with the MXE's X25519 public key and pass
-    /// the ciphertext here.
+    /// User opens a swap intent. Deposits amount_in of token_in into the vault.
+    /// The user's minimum acceptable fill amount is kept private: encrypted
+    /// client-side with the MXE's X25519 public key and passed as ciphertext.
     pub fn create_intent(
         ctx: Context<CreateIntent>,
         amount_in: u64,
         duration: i64,
-        user_pubkey: [u8; 32],   // X25519 ephemeral pubkey used for ECDH
-        min_fill_nonce: u128,    // Rescue cipher nonce
-        enc_min_fill: [u8; 32],  // encrypted min_fill_amount
+        user_pubkey: [u8; 32],  // X25519 ephemeral pubkey used for ECDH
+        min_fill_nonce: u128,   // Rescue cipher nonce
+        enc_min_fill: [u8; 32], // encrypted min_fill_amount
     ) -> Result<()> {
+        require!(amount_in > 0, ErrorCode::InvalidAmount);
+        require!(duration > 0, ErrorCode::InvalidDuration);
+
         let intent = &mut ctx.accounts.intent;
         intent.bump = ctx.bumps.intent;
         intent.user = ctx.accounts.user.key();
+        intent.token_in_mint = ctx.accounts.token_in_mint.key();
+        intent.token_out_mint = ctx.accounts.token_out_mint.key();
         intent.amount_in = amount_in;
         let clock = Clock::get()?;
         intent.end_time = clock.unix_timestamp + duration;
@@ -82,9 +101,23 @@ pub mod sealed_bid_auction {
         intent.status = IntentStatus::Open;
         intent.winner = [0u8; 32];
         intent.fill_amount = 0;
+        intent.execution_deadline = 0;
         intent.user_pubkey = user_pubkey;
         intent.min_fill_nonce = min_fill_nonce;
         intent.enc_min_fill = enc_min_fill;
+        intent.vault_bump = ctx.bumps.vault;
+
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.user_token_in.to_account_info(),
+                    to: ctx.accounts.vault.to_account_info(),
+                    authority: ctx.accounts.user.to_account_info(),
+                },
+            ),
+            amount_in,
+        )?;
 
         let intent_key = intent.key();
         let user = intent.user;
@@ -94,6 +127,8 @@ pub mod sealed_bid_auction {
             intent: intent_key,
             user,
             amount_in,
+            token_in_mint: ctx.accounts.token_in_mint.key(),
+            token_out_mint: ctx.accounts.token_out_mint.key(),
             end_time,
         });
 
@@ -174,11 +209,13 @@ pub mod sealed_bid_auction {
     /// Trigger a single MPC computation that reads all encrypted bids plus the
     /// encrypted min_fill and reveals the winner (or zeros if no bid met the
     /// floor). BidAccount PDAs must be passed in order as remaining_accounts.
+    ///
+    /// Status is set to Determining immediately to prevent duplicate calls
+    /// while the MPC is in-flight.
     pub fn determine_winner(
         ctx: Context<DetermineWinner>,
         computation_offset: u64,
     ) -> Result<()> {
-        // Snapshot what we need before any borrows
         let intent_key = ctx.accounts.intent.key();
         let user_pubkey = ctx.accounts.intent.user_pubkey;
         let min_fill_nonce = ctx.accounts.intent.min_fill_nonce;
@@ -186,14 +223,25 @@ pub mod sealed_bid_auction {
         let status = ctx.accounts.intent.status;
 
         require!(status == IntentStatus::BiddingClosed, ErrorCode::BiddingNotClosed);
-        require!(bid_count > 0, ErrorCode::NoBids);
         require!(
             ctx.remaining_accounts.len() == bid_count,
             ErrorCode::WrongBidCount
         );
 
-        // Deserialize and verify each BidAccount from remaining_accounts.
-        // We store (on-chain pubkey, solver_pubkey X25519, nonce) for the ArgBuilder.
+        // Short-circuit: no bids → directly Failed, no MPC needed.
+        if bid_count == 0 {
+            ctx.accounts.intent.status = IntentStatus::Failed;
+            emit!(WinnerRevealedEvent {
+                intent: intent_key,
+                winner: [0u8; 32],
+                fill_amount: 0,
+            });
+            return Ok(());
+        }
+
+        // Lock status immediately — prevents a second call while MPC is running.
+        ctx.accounts.intent.status = IntentStatus::Determining;
+
         let mut bids: Vec<(Pubkey, [u8; 32], u128)> = Vec::with_capacity(bid_count);
         for (i, acc_info) in ctx.remaining_accounts.iter().enumerate() {
             let bid = {
@@ -205,8 +253,6 @@ pub mod sealed_bid_auction {
             bids.push((*acc_info.key, bid.solver_pubkey, bid.nonce));
         }
 
-        // Build MPC args: min_fill first, then MAX_BIDS bid slots.
-        // Empty slots beyond bid_count are padded by repeating bids[0].
         let mut args_builder = ArgBuilder::new()
             .x25519_pubkey(user_pubkey)
             .plaintext_u128(min_fill_nonce)
@@ -274,12 +320,12 @@ pub mod sealed_bid_auction {
         let intent_key = ctx.accounts.intent.key();
         let intent = &mut ctx.accounts.intent;
 
-        // fill_amount == 0 means the circuit found no bid meeting the min_fill
         if fill_amount == 0 {
             intent.status = IntentStatus::Failed;
         } else {
             intent.winner = winner;
             intent.fill_amount = fill_amount;
+            intent.execution_deadline = Clock::get()?.unix_timestamp + EXECUTION_WINDOW;
             intent.status = IntentStatus::Settled;
         }
 
@@ -287,6 +333,112 @@ pub mod sealed_bid_auction {
             intent: intent_key,
             winner,
             fill_amount,
+        });
+
+        Ok(())
+    }
+
+    // ── execute_swap ──────────────────────────────────────────────────────────
+
+    /// The winning solver calls this after MPC reveals them as winner.
+    /// They deposit fill_amount of token_out and receive amount_in of token_in.
+    /// Must be called within EXECUTION_WINDOW seconds of the callback.
+    pub fn execute_swap(ctx: Context<ExecuteSwap>) -> Result<()> {
+        let intent = &ctx.accounts.intent;
+        require!(intent.status == IntentStatus::Settled, ErrorCode::NotSettled);
+        require!(
+            ctx.accounts.winner.key().to_bytes() == intent.winner,
+            ErrorCode::Unauthorized
+        );
+        require!(
+            Clock::get()?.unix_timestamp <= intent.execution_deadline,
+            ErrorCode::ExecutionDeadlinePassed
+        );
+
+        let fill_amount = intent.fill_amount;
+        let amount_in = intent.amount_in;
+        let user_key = intent.user;
+        let bump = intent.bump;
+
+        // Winner sends fill_amount token_out → user receives
+        token::transfer(
+            CpiContext::new(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.winner_token_out.to_account_info(),
+                    to: ctx.accounts.user_token_out.to_account_info(),
+                    authority: ctx.accounts.winner.to_account_info(),
+                },
+            ),
+            fill_amount,
+        )?;
+
+        // Vault releases amount_in token_in → winner receives
+        // Intent PDA is the vault authority; sign with its seeds.
+        let seeds: &[&[u8]] = &[b"intent", user_key.as_ref(), &[bump]];
+        let signer = &[seeds];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.vault.to_account_info(),
+                    to: ctx.accounts.winner_token_in.to_account_info(),
+                    authority: ctx.accounts.intent.to_account_info(),
+                },
+                signer,
+            ),
+            amount_in,
+        )?;
+
+        ctx.accounts.intent.status = IntentStatus::Executed;
+
+        emit!(SwapExecutedEvent {
+            intent: ctx.accounts.intent.key(),
+            winner: ctx.accounts.winner.key(),
+            amount_in,
+            fill_amount,
+        });
+
+        Ok(())
+    }
+
+    // ── refund_user ───────────────────────────────────────────────────────────
+
+    /// User reclaims their deposited token_in when either:
+    /// - No bid met the min_fill (status == Failed), OR
+    /// - The winner never executed the swap within EXECUTION_WINDOW
+    pub fn refund_user(ctx: Context<RefundUser>) -> Result<()> {
+        let intent = &ctx.accounts.intent;
+        let now = Clock::get()?.unix_timestamp;
+        let can_refund = intent.status == IntentStatus::Failed
+            || (intent.status == IntentStatus::Settled && now > intent.execution_deadline);
+        require!(can_refund, ErrorCode::NotRefundable);
+
+        let amount_in = intent.amount_in;
+        let user_key = intent.user;
+        let bump = intent.bump;
+
+        let seeds: &[&[u8]] = &[b"intent", user_key.as_ref(), &[bump]];
+        let signer = &[seeds];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                Transfer {
+                    from: ctx.accounts.vault.to_account_info(),
+                    to: ctx.accounts.user_token_in.to_account_info(),
+                    authority: ctx.accounts.intent.to_account_info(),
+                },
+                signer,
+            ),
+            amount_in,
+        )?;
+
+        ctx.accounts.intent.status = IntentStatus::Failed;
+
+        emit!(UserRefundedEvent {
+            intent: ctx.accounts.intent.key(),
+            user: ctx.accounts.user.key(),
+            amount_in,
         });
 
         Ok(())
@@ -310,6 +462,12 @@ pub struct IntentAccount {
     pub user_pubkey: [u8; 32],
     pub min_fill_nonce: u128,
     pub enc_min_fill: [u8; 32],
+    // Fields below are appended after enc_min_fill to preserve ENC_MIN_FILL_OFFSET = 147
+    pub token_in_mint: Pubkey,
+    pub token_out_mint: Pubkey,
+    /// Unix timestamp after which the user can reclaim if winner didn't execute
+    pub execution_deadline: i64,
+    pub vault_bump: u8,
 }
 
 #[account]
@@ -334,6 +492,8 @@ pub struct BidAccount {
 pub struct CreateIntent<'info> {
     #[account(mut)]
     pub user: Signer<'info>,
+    pub token_in_mint: Account<'info, Mint>,
+    pub token_out_mint: Account<'info, Mint>,
     #[account(
         init,
         payer = user,
@@ -342,6 +502,24 @@ pub struct CreateIntent<'info> {
         bump,
     )]
     pub intent: Account<'info, IntentAccount>,
+    /// Token vault owned by the intent PDA. Holds token_in until settlement.
+    #[account(
+        init,
+        payer = user,
+        token::mint = token_in_mint,
+        token::authority = intent,
+        seeds = [b"vault", intent.key().as_ref()],
+        bump,
+    )]
+    pub vault: Account<'info, TokenAccount>,
+    #[account(
+        mut,
+        associated_token::mint = token_in_mint,
+        associated_token::authority = user,
+    )]
+    pub user_token_in: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
 }
 
@@ -368,18 +546,19 @@ pub struct CloseBidding<'info> {
     pub intent: Account<'info, IntentAccount>,
 }
 
-#[queue_computation_accounts("determine_winner", user)]
+#[queue_computation_accounts("determine_winner", caller)]
 #[derive(Accounts)]
 #[instruction(computation_offset: u64)]
 pub struct DetermineWinner<'info> {
+    /// Anyone can trigger settlement — keeper, solver, or user. Pays the Arcium fee.
     #[account(mut)]
-    pub user: Signer<'info>,
-    #[account(mut, has_one = user @ ErrorCode::Unauthorized)]
+    pub caller: Signer<'info>,
+    #[account(mut)]
     pub intent: Box<Account<'info, IntentAccount>>,
     #[account(
         init_if_needed,
         space = 9,
-        payer = user,
+        payer = caller,
         seeds = [&SIGN_PDA_SEED],
         bump,
         address = derive_sign_pda!(),
@@ -427,6 +606,87 @@ pub struct DetermineWinnerCallback<'info> {
     pub intent: Account<'info, IntentAccount>,
 }
 
+#[derive(Accounts)]
+pub struct ExecuteSwap<'info> {
+    #[account(mut)]
+    pub winner: Signer<'info>,
+    #[account(
+        mut,
+        has_one = user @ ErrorCode::Unauthorized,
+        constraint = winner.key().to_bytes() == intent.winner @ ErrorCode::Unauthorized,
+        constraint = intent.status == IntentStatus::Settled @ ErrorCode::NotSettled,
+    )]
+    pub intent: Account<'info, IntentAccount>,
+    /// CHECK: pubkey is validated via intent.user has_one constraint above
+    pub user: UncheckedAccount<'info>,
+    #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
+    pub token_in_mint: Account<'info, Mint>,
+    #[account(constraint = token_out_mint.key() == intent.token_out_mint @ ErrorCode::Unauthorized)]
+    pub token_out_mint: Account<'info, Mint>,
+    #[account(
+        mut,
+        seeds = [b"vault", intent.key().as_ref()],
+        bump = intent.vault_bump,
+        token::mint = token_in_mint,
+        token::authority = intent,
+    )]
+    pub vault: Account<'info, TokenAccount>,
+    /// Winner receives token_in from the vault
+    #[account(
+        mut,
+        associated_token::mint = token_in_mint,
+        associated_token::authority = winner,
+    )]
+    pub winner_token_in: Account<'info, TokenAccount>,
+    /// Winner sends token_out to pay the user
+    #[account(
+        mut,
+        associated_token::mint = token_out_mint,
+        associated_token::authority = winner,
+    )]
+    pub winner_token_out: Account<'info, TokenAccount>,
+    /// User receives token_out (init_if_needed: winner pays rent if ATA missing)
+    #[account(
+        init_if_needed,
+        payer = winner,
+        associated_token::mint = token_out_mint,
+        associated_token::authority = user,
+    )]
+    pub user_token_out: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct RefundUser<'info> {
+    /// Anyone can call refund — keeper, solver, or user. Tokens always return to intent.user.
+    #[account(mut)]
+    pub caller: Signer<'info>,
+    /// CHECK: validated via has_one on intent below — tokens are always sent to this key.
+    pub user: UncheckedAccount<'info>,
+    #[account(mut, has_one = user @ ErrorCode::Unauthorized)]
+    pub intent: Account<'info, IntentAccount>,
+    #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
+    pub token_in_mint: Account<'info, Mint>,
+    #[account(
+        mut,
+        seeds = [b"vault", intent.key().as_ref()],
+        bump = intent.vault_bump,
+        token::mint = token_in_mint,
+        token::authority = intent,
+    )]
+    pub vault: Account<'info, TokenAccount>,
+    #[account(
+        mut,
+        associated_token::mint = token_in_mint,
+        associated_token::authority = user,
+    )]
+    pub user_token_in: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+}
+
 // ── Comp def init struct ──────────────────────────────────────────────────────
 
 #[init_computation_definition_accounts("determine_winner", payer)]
@@ -456,6 +716,8 @@ pub struct IntentCreatedEvent {
     pub intent: Pubkey,
     pub user: Pubkey,
     pub amount_in: u64,
+    pub token_in_mint: Pubkey,
+    pub token_out_mint: Pubkey,
     pub end_time: i64,
 }
 
@@ -476,6 +738,21 @@ pub struct WinnerRevealedEvent {
     pub intent: Pubkey,
     pub winner: [u8; 32],
     pub fill_amount: u64,
+}
+
+#[event]
+pub struct SwapExecutedEvent {
+    pub intent: Pubkey,
+    pub winner: Pubkey,
+    pub amount_in: u64,
+    pub fill_amount: u64,
+}
+
+#[event]
+pub struct UserRefundedEvent {
+    pub intent: Pubkey,
+    pub user: Pubkey,
+    pub amount_in: u64,
 }
 
 // ─── Errors ───────────────────────────────────────────────────────────────────
@@ -506,4 +783,14 @@ pub enum ErrorCode {
     InvalidBidAccount,
     #[msg("Wrong number of bid accounts passed")]
     WrongBidCount,
+    #[msg("amount_in must be greater than zero")]
+    InvalidAmount,
+    #[msg("duration must be greater than zero")]
+    InvalidDuration,
+    #[msg("Intent is not in Settled status")]
+    NotSettled,
+    #[msg("Execution deadline has passed")]
+    ExecutionDeadlinePassed,
+    #[msg("Intent is not eligible for refund")]
+    NotRefundable,
 }
