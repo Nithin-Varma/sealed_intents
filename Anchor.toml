@@ -5,14 +5,17 @@ package_manager = "yarn"
 resolution = true
 skip-lint = false
 
+[programs.devnet]
+sealed_bid_auction = "3d1FfbF7hriLQ2znrrbpwntxWgWjZ3KnFCxp6NtxbK19"
+
 [programs.localnet]
-sealed_bid_auction = "4AMDarV7NTzJBgwTHmocFiKe9DrVHQKCSEcaKpztwGTd"
+sealed_bid_auction = "3d1FfbF7hriLQ2znrrbpwntxWgWjZ3KnFCxp6NtxbK19"
 
 [registry]
 url = "https://api.apr.dev"
 
 [provider]
-cluster = "localnet"
+cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]

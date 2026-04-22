@@ -31,6 +31,11 @@ import {
   getArciumProgram,
   x25519,
 } from "@arcium-hq/client";
+import {
+  SystemProgram,
+  Transaction,
+  sendAndConfirmTransaction,
+} from "@solana/web3.js";
 import * as fs from "fs";
 import * as os from "os";
 import { expect } from "chai";
@@ -65,7 +70,7 @@ describe("SealedIntents", () => {
   const awaitEvent = async <E extends keyof Event>(
     eventName: E,
     intentKey?: PublicKey,
-    timeoutMs = 120000
+    timeoutMs = 1200000
   ): Promise<Event[E]> => {
     let listenerId: number;
     let timeoutId: NodeJS.Timeout;
@@ -97,35 +102,40 @@ describe("SealedIntents", () => {
 
   // ── Shared state ───────────────────────────────────────────────────────────
 
-  let owner: anchor.web3.Keypair;     // creates the intent (the "user")
-  let solver: anchor.web3.Keypair;    // submits bids and (as winner) executes the swap
+  let funder: anchor.web3.Keypair;    // your id.json wallet — pre-funded from faucet
+  let owner: anchor.web3.Keypair;     // fresh each run — creates the intent
+  let solver: anchor.web3.Keypair;    // fresh each run — submits bids, executes swap
 
   let mxePublicKey: Uint8Array;
-  let compDefsInitialized = false;
 
-  // SPL mints
-  let tokenInMint:  PublicKey;        // what the user deposits (token_in)
-  let tokenOutMint: PublicKey;        // what the solver pays (token_out)
+  let tokenInMint:  PublicKey;
+  let tokenOutMint: PublicKey;
 
-  // ATAs
-  let ownerTokenInATA:  PublicKey;    // owner's token_in balance
-  let ownerTokenOutATA: PublicKey;    // owner's token_out (receives fill_amount after swap)
-  let solverTokenInATA: PublicKey;    // solver's token_in (receives amount_in after swap)
-  let solverTokenOutATA: PublicKey;   // solver's token_out (pays fill_amount to user)
+  let ownerTokenInATA:  PublicKey;
+  let ownerTokenOutATA: PublicKey;
+  let solverTokenInATA: PublicKey;
+  let solverTokenOutATA: PublicKey;
 
   const MINT_SUPPLY = 1_000_000;
 
   before(async () => {
-    owner  = readKpJson(`${os.homedir()}/.config/solana/id.json`);
+    // funder = your wallet with devnet SOL from the faucet.
+    funder = readKpJson(`${os.homedir()}/.config/solana/id.json`);
+
+    // Fresh keypairs every run → unique intent PDA → no collision on devnet.
+    owner  = anchor.web3.Keypair.generate();
     solver = anchor.web3.Keypair.generate();
 
-    // ── Fund solver with SOL (rent + tx fees) ─────────────────────────────
-    console.log("\n=== Funding solver wallet ===");
-    const airdropSig = await provider.connection.requestAirdrop(
-      solver.publicKey,
-      2 * LAMPORTS_PER_SOL
+    // Fund owner and solver via SOL transfer from funder (no airdrop = no rate limits).
+    // 0.2 SOL each covers all rent + tx fees + Arcium computation fee.
+    console.log("\n=== Funding wallets from funder ===");
+    const fundTx = new Transaction().add(
+      SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: owner.publicKey,  lamports: 0.2 * LAMPORTS_PER_SOL }),
+      SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: solver.publicKey, lamports: 0.2 * LAMPORTS_PER_SOL }),
     );
-    await provider.connection.confirmTransaction(airdropSig, "confirmed");
+    await sendAndConfirmTransaction(provider.connection, fundTx, [funder], { commitment: "confirmed" });
+    console.log("   Funder:", funder.publicKey.toBase58());
+    console.log("   Owner: ", owner.publicKey.toBase58());
     console.log("   Solver:", solver.publicKey.toBase58());
 
     // ── Create two test SPL mints ──────────────────────────────────────────
@@ -180,13 +190,42 @@ describe("SealedIntents", () => {
     mxePublicKey = await getMXEPublicKeyWithRetry(provider, program.programId);
     console.log("   MXE x25519 pubkey:", mxePublicKey);
 
-    if (!compDefsInitialized) {
-      console.log("\n=== Initializing Computation Definition ===");
-      console.log("   determine_winner...");
-      await initCompDef(program, owner, "determine_winner");
-      console.log("   Done.\n");
-      compDefsInitialized = true;
+    // Always upload the circuit first — idempotent, safe to call even when comp def exists.
+    // MXE nodes must have the circuit BEFORE the computation can run.
+    console.log("\n=== Uploading circuit to MXE ===");
+    const rawCircuit = fs.readFileSync("build/determine_winner.arcis");
+    await uploadCircuit(provider, "determine_winner", program.programId, rawCircuit, true);
+    console.log("   Circuit uploaded ✓");
+
+    // Comp def is global and persists on devnet — funder pays once, safe to retry.
+    console.log("\n=== Initializing Computation Definition ===");
+    try {
+      await initCompDef(program, funder, "determine_winner");
+      console.log("   determine_winner comp def initialized ✓");
+    } catch (e: any) {
+      console.log("   determine_winner comp def already exists ✓");
     }
+  });
+
+  // Sweep leftover SOL from fresh keypairs back to funder so nothing is stranded.
+  after(async () => {
+    for (const kp of [owner, solver]) {
+      try {
+        const balance = await provider.connection.getBalance(kp.publicKey, "confirmed");
+        const fee = 5000; // leave enough for the tx fee itself
+        if (balance > fee) {
+          const sweepTx = new Transaction().add(
+            SystemProgram.transfer({
+              fromPubkey: kp.publicKey,
+              toPubkey: funder.publicKey,
+              lamports: balance - fee,
+            })
+          );
+          await sendAndConfirmTransaction(provider.connection, sweepTx, [kp], { commitment: "confirmed" });
+        }
+      } catch (_) { /* best-effort sweep, ignore errors */ }
+    }
+    console.log("\n   Leftover SOL swept back to funder ✓");
   });
 
   // ── Main test ──────────────────────────────────────────────────────────────
@@ -252,7 +291,8 @@ describe("SealedIntents", () => {
           tokenProgram:           TOKEN_PROGRAM_ID,
           associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
         })
-        .rpc({ commitment: "confirmed" });
+        .signers([owner])
+        .rpc({ skipPreflight: true, commitment: "confirmed" });
 
       console.log("   tx:", createSig);
 
@@ -306,7 +346,7 @@ describe("SealedIntents", () => {
             bid:    bidPDA,
           })
           .signers([solver])   // solver signs and pays rent for its BidAccount
-          .rpc({ commitment: "confirmed" });
+          .rpc({ skipPreflight: true, commitment: "confirmed" });
 
         console.log("   tx:", sig);
       }
@@ -329,7 +369,7 @@ describe("SealedIntents", () => {
       await program.methods
         .closeBidding()
         .accountsPartial({ intent: intentPDA })
-        .rpc({ preflightCommitment: "confirmed", commitment: "confirmed" });
+        .rpc({ skipPreflight: true, commitment: "confirmed" });
 
       await biddingClosedPromise;
       console.log("   Bidding closed ✓");
@@ -361,6 +401,7 @@ describe("SealedIntents", () => {
         .remainingAccounts(
           bidPDAs.map((pubkey) => ({ pubkey, isWritable: false, isSigner: false }))
         )
+        .signers([owner])
         .rpc({ skipPreflight: true, commitment: "confirmed" });
 
       // Status must flip to Determining immediately (double-call protection)
@@ -478,13 +519,11 @@ describe("SealedIntents", () => {
           addressLookupTable: lutAddress,
         })
         .signers([owner])
-        .rpc({ preflightCommitment: "confirmed", commitment: "confirmed" });
+        .rpc({ skipPreflight: true, commitment: "confirmed" });
     } else {
       throw new Error(`Unknown circuit: ${circuitName}`);
     }
 
-    const rawCircuit = fs.readFileSync(`build/${circuitName}.arcis`);
-    await uploadCircuit(provider, circuitName, program.programId, rawCircuit, true);
     return sig;
   }
 });
