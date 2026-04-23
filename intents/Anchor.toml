@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.devnet]
-sealed_bid_auction = "3d1FfbF7hriLQ2znrrbpwntxWgWjZ3KnFCxp6NtxbK19"
+sealed_bid_auction = "4ScCJZ47tYB9RERK9Eyb6nLBsMcA51wykhYHomMUJgSt"
 
 [programs.localnet]
 sealed_bid_auction = "3d1FfbF7hriLQ2znrrbpwntxWgWjZ3KnFCxp6NtxbK19"

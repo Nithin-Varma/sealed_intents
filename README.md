@@ -33,11 +33,19 @@ The protocol maintains bid privacy while providing accurate winner determination
 # Install dependencies
 yarn install  # or npm install or pnpm install
 
+# Set required environment variables
+export ANCHOR_PROVIDER_URL=
+export ANCHOR_WALLET=~/.config/solana/id.json
+export DETERMINE_WINNER_CIRCUIT_URL=
+
 # Build the program
 arcium build
 
+# Initialize the offchain computation definition once
+yarn workspace @parleyswap/intents setup:devnet
+
 # Run tests
-arcium test
+arcium test -c devnet
 ```
 
 The test suite demonstrates complete auction flows for both first-price and Vickrey auction types, including auction creation, encrypted bid submission, and winner determination.

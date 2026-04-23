@@ -1,0 +1,178 @@
+// Keeper bot: polls all intents and handles close_bidding, determine_winner, refund_user.
+// Run: ANCHOR_WALLET=~/.config/solana/id.json ANCHOR_PROVIDER_URL=https://api.devnet.solana.com npx ts-node solvers/index.ts
+
+import * as anchor from "@coral-xyz/anchor";
+import { Program, BN } from "@coral-xyz/anchor";
+import { PublicKey } from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import {
+  getArciumEnv,
+  getCompDefAccOffset,
+  getMXEAccAddress,
+  getMempoolAccAddress,
+  getCompDefAccAddress,
+  getExecutingPoolAccAddress,
+  getComputationAccAddress,
+  getClusterAccAddress,
+  awaitComputationFinalization,
+} from "@arcium-hq/client";
+import { randomBytes } from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import { SealedBidAuction } from "../intents/target/types/sealed_bid_auction";
+
+const POLL_INTERVAL_MS = 10_000;
+
+function log(...args: unknown[]) {
+  console.log(new Date().toISOString(), "[keeper]", ...args);
+}
+
+async function main() {
+  const walletPath = process.env.KEEPER_WALLET ?? `${os.homedir()}/.config/solana/id.json`;
+  const keeper = anchor.web3.Keypair.fromSecretKey(
+    new Uint8Array(JSON.parse(fs.readFileSync(walletPath).toString()))
+  );
+
+  anchor.setProvider(anchor.AnchorProvider.env());
+  const provider = anchor.getProvider() as anchor.AnchorProvider;
+  const program  = anchor.workspace.SealedBidAuction as Program<SealedBidAuction>;
+
+  const arciumEnv     = getArciumEnv();
+  const clusterAccount = getClusterAccAddress(arciumEnv.arciumClusterOffset);
+
+  log("Started. Pubkey:", keeper.publicKey.toBase58());
+
+  // tracks in-flight MPC computations so we don't double-trigger
+  const inFlight = new Set<string>();
+
+  while (true) {
+    try {
+      await tick(program, provider, arciumEnv, clusterAccount, keeper, inFlight);
+    } catch (err) {
+      log("tick error:", err);
+    }
+    await sleep(POLL_INTERVAL_MS);
+  }
+}
+
+async function tick(
+  program: Program<SealedBidAuction>,
+  provider: anchor.AnchorProvider,
+  arciumEnv: ReturnType<typeof getArciumEnv>,
+  clusterAccount: PublicKey,
+  keeper: anchor.web3.Keypair,
+  inFlight: Set<string>,
+) {
+  const intents = await program.account.intentAccount.all();
+  const now = Math.floor(Date.now() / 1000);
+
+  for (const { publicKey: intentPDA, account: intent } of intents) {
+    const key = intentPDA.toBase58();
+
+    // close bidding once end_time has passed
+    if ("open" in intent.status && now >= intent.endTime.toNumber()) {
+      log(`[${key.slice(0, 8)}] closing bidding (${intent.bidCount} bids)...`);
+      try {
+        await program.methods
+          .closeBidding()
+          .accountsPartial({ intent: intentPDA })
+          .rpc({ skipPreflight: true, commitment: "confirmed" });
+        log(`[${key.slice(0, 8)}] ✓ bidding closed`);
+      } catch (e: any) {
+        if (!e.message?.includes("IntentNotOpen")) throw e;
+      }
+      continue;
+    }
+
+    // trigger MPC once bidding is closed
+    if ("biddingClosed" in intent.status) {
+      if (inFlight.has(key)) continue;
+
+      log(`[${key.slice(0, 8)}] queuing MPC (${intent.bidCount} bids)...`);
+
+      const bidPDAs: PublicKey[] = [];
+      for (let i = 0; i < intent.bidCount; i++) {
+        const [pda] = PublicKey.findProgramAddressSync(
+          [Buffer.from("bid"), intentPDA.toBuffer(), Buffer.from([i])],
+          program.programId
+        );
+        bidPDAs.push(pda);
+      }
+
+      const compOffset = new BN(randomBytes(8));
+
+      try {
+        await program.methods
+          .determineWinner(compOffset)
+          .accountsPartial({
+            caller:             keeper.publicKey,
+            intent:             intentPDA,
+            computationAccount: getComputationAccAddress(arciumEnv.arciumClusterOffset, compOffset),
+            clusterAccount,
+            mxeAccount:         getMXEAccAddress(program.programId),
+            mempoolAccount:     getMempoolAccAddress(arciumEnv.arciumClusterOffset),
+            executingPool:      getExecutingPoolAccAddress(arciumEnv.arciumClusterOffset),
+            compDefAccount:     getCompDefAccAddress(
+              program.programId,
+              Buffer.from(getCompDefAccOffset("determine_winner")).readUInt32LE()
+            ),
+          })
+          .remainingAccounts(bidPDAs.map(pubkey => ({ pubkey, isWritable: false, isSigner: false })))
+          .signers([keeper])
+          .rpc({ skipPreflight: true, commitment: "confirmed" });
+
+        inFlight.add(key);
+        log(`[${key.slice(0, 8)}] MPC queued, awaiting callback...`);
+
+        // remove from in-flight once Arcium confirms the callback
+        awaitComputationFinalization(provider, compOffset, program.programId, "confirmed")
+          .then(() => { inFlight.delete(key); log(`[${key.slice(0, 8)}] MPC finalized ✓`); })
+          .catch((err) => { inFlight.delete(key); log(`[${key.slice(0, 8)}] MPC error:`, err); });
+      } catch (e: any) {
+        // another keeper already triggered it — fine
+        if (!e.message?.includes("BiddingNotClosed") && !e.message?.includes("AlreadyDetermining")) throw e;
+      }
+      continue;
+    }
+
+    // refund if failed or winner missed the execution deadline
+    const shouldRefund =
+      "failed" in intent.status ||
+      ("settled" in intent.status && now > intent.executionDeadline.toNumber());
+
+    if (shouldRefund) {
+      const [vaultPDA] = PublicKey.findProgramAddressSync(
+        [Buffer.from("vault"), intentPDA.toBuffer()],
+        program.programId
+      );
+      const userTokenIn = getAssociatedTokenAddressSync(intent.tokenInMint, intent.user);
+
+      log(`[${key.slice(0, 8)}] refunding ${intent.amountIn} tokens → user...`);
+      try {
+        await program.methods
+          .refundUser()
+          .accountsPartial({
+            caller:                 keeper.publicKey,
+            user:                   intent.user,
+            intent:                 intentPDA,
+            tokenInMint:            intent.tokenInMint,
+            vault:                  vaultPDA,
+            userTokenIn,
+            tokenProgram:           TOKEN_PROGRAM_ID,
+            associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          })
+          .signers([keeper])
+          .rpc({ skipPreflight: true, commitment: "confirmed" });
+        log(`[${key.slice(0, 8)}] ✓ refunded`);
+      } catch (e: any) {
+        if (!e.message?.includes("NotRefundable") && !e.message?.includes("VaultAlreadyDrained")) throw e;
+      }
+    }
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+main().catch(err => { console.error("keeper fatal:", err); process.exit(1); });

@@ -6,8 +6,9 @@ node_modules
 test-ledger
 .yarn
 encrypted-ixs/arcis_temp_target
-build
 encrypted-ixs/src/main.rs
+# build/ is committed so fresh clones don't need to recompile circuits
 artifacts/
 .yarn.lock
 .claude
+.env

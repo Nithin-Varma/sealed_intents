@@ -10,7 +10,7 @@ mod circuits {
     }
 
     pub struct IntentResult {
-        pub winner: SerializedSolanaPublicKey,
+        pub winning_bid_index: u8,
         pub fill_amount: u64,
     }
 
@@ -47,28 +47,26 @@ mod circuits {
         // Find the highest bid. Strict > means first submitter wins ties.
         // Track lo/hi separately as u128 (Copy) to avoid moving out of the array.
         let mut best_fill = bids[0].fill_amount;
-        let mut best_low = bids[0].bidder.lo;
-        let mut best_high = bids[0].bidder.hi;
+        let mut best_index = 0u8;
 
         for i in 1..10 {
             if bids[i].fill_amount > best_fill {
                 best_fill = bids[i].fill_amount;
-                best_low = bids[i].bidder.lo;
-                best_high = bids[i].bidder.hi;
+                best_index = i as u8;
             }
         }
 
-        // Oblivious min_fill gate: if best_fill < min_fill → no winner (zeros).
-        let mut winner = SerializedSolanaPublicKey { lo: 0u128, hi: 0u128 };
+        // Oblivious min_fill gate: if best_fill < min_fill → no winner.
+        let mut winning_bid_index = 255u8;
         let mut final_fill = 0u64;
 
         if best_fill >= min_fill {
-            winner = SerializedSolanaPublicKey { lo: best_low, hi: best_high };
+            winning_bid_index = best_index;
             final_fill = best_fill;
         }
 
         IntentResult {
-            winner,
+            winning_bid_index,
             fill_amount: final_fill,
         }
         .reveal()

@@ -17,7 +17,6 @@ import {
   getCompDefAccOffset,
   getArciumAccountBaseSeed,
   getArciumProgramId,
-  uploadCircuit,
   RescueCipher,
   deserializeLE,
   getMXEPublicKey,
@@ -49,15 +48,25 @@ function splitPubkeyToU128s(pubkey: Uint8Array): { lo: bigint; hi: bigint } {
 }
 
 describe("SealedIntents", () => {
-  anchor.setProvider(anchor.AnchorProvider.env());
+  const providerUrl = requireEnv("ANCHOR_PROVIDER_URL");
+  const walletPath = process.env.ANCHOR_WALLET ?? `${os.homedir()}/.config/solana/id.json`;
+  process.env.ANCHOR_PROVIDER_URL = providerUrl;
+  process.env.ANCHOR_WALLET = walletPath;
+
+  const provider = new anchor.AnchorProvider(
+    new anchor.web3.Connection(providerUrl, "confirmed"),
+    new anchor.Wallet(readKpJson(walletPath)),
+    { commitment: "confirmed", preflightCommitment: "confirmed" }
+  );
+  anchor.setProvider(provider);
   const program = anchor.workspace
     .SealedBidAuction as Program<SealedBidAuction>;
-  const provider = anchor.getProvider() as anchor.AnchorProvider;
 
   type Event = anchor.IdlEvents<(typeof program)["idl"]>;
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
+  // Reads the validator's clock so the bidding window waits on chain time.
   async function getValidatorTimestamp(
     connection: anchor.web3.Connection
   ): Promise<number> {
@@ -67,6 +76,7 @@ describe("SealedIntents", () => {
     return blockTime;
   }
 
+  // Waits for one matching Anchor event and unsubscribes automatically.
   const awaitEvent = async <E extends keyof Event>(
     eventName: E,
     intentKey?: PublicKey,
@@ -102,41 +112,50 @@ describe("SealedIntents", () => {
 
   // ── Shared state ───────────────────────────────────────────────────────────
 
-  let funder: anchor.web3.Keypair;    // your id.json wallet — pre-funded from faucet
-  let owner: anchor.web3.Keypair;     // fresh each run — creates the intent
-  let solver: anchor.web3.Keypair;    // fresh each run — submits bids, executes swap
+  let funder: anchor.web3.Keypair;     // your id.json wallet — pre-funded from faucet
+  let owner: anchor.web3.Keypair;      // fresh each run — creates the intent
+  let solvers: anchor.web3.Keypair[];  // fresh each run — one bid per solver
 
   let mxePublicKey: Uint8Array;
 
   let tokenInMint:  PublicKey;
   let tokenOutMint: PublicKey;
 
-  let ownerTokenInATA:  PublicKey;
+  let ownerTokenInATA: PublicKey;
   let ownerTokenOutATA: PublicKey;
-  let solverTokenInATA: PublicKey;
-  let solverTokenOutATA: PublicKey;
+  let solverTokenInATAs: PublicKey[];
+  let solverTokenOutATAs: PublicKey[];
 
   const MINT_SUPPLY = 1_000_000;
 
+  // Provisions wallets, test tokens, and the Arcium computation definition for the suite.
   before(async () => {
     // funder = your wallet with devnet SOL from the faucet.
-    funder = readKpJson(`${os.homedir()}/.config/solana/id.json`);
+    funder = readKpJson(walletPath);
 
     // Fresh keypairs every run → unique intent PDA → no collision on devnet.
-    owner  = anchor.web3.Keypair.generate();
-    solver = anchor.web3.Keypair.generate();
+    owner = anchor.web3.Keypair.generate();
+    solvers = Array.from({ length: 3 }, () => anchor.web3.Keypair.generate());
 
-    // Fund owner and solver via SOL transfer from funder (no airdrop = no rate limits).
+    // Fund owner and solvers via SOL transfer from funder (no airdrop = no rate limits).
     // 0.2 SOL each covers all rent + tx fees + Arcium computation fee.
     console.log("\n=== Funding wallets from funder ===");
     const fundTx = new Transaction().add(
       SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: owner.publicKey,  lamports: 0.2 * LAMPORTS_PER_SOL }),
-      SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: solver.publicKey, lamports: 0.2 * LAMPORTS_PER_SOL }),
+      ...solvers.map((solver) =>
+        SystemProgram.transfer({
+          fromPubkey: funder.publicKey,
+          toPubkey: solver.publicKey,
+          lamports: 0.2 * LAMPORTS_PER_SOL,
+        })
+      ),
     );
     await sendAndConfirmTransaction(provider.connection, fundTx, [funder], { commitment: "confirmed" });
     console.log("   Funder:", funder.publicKey.toBase58());
     console.log("   Owner: ", owner.publicKey.toBase58());
-    console.log("   Solver:", solver.publicKey.toBase58());
+    solvers.forEach((solver, index) => {
+      console.log(`   Solver ${index + 1}:`, solver.publicKey.toBase58());
+    });
 
     // ── Create two test SPL mints ──────────────────────────────────────────
     console.log("\n=== Setting up test tokens ===");
@@ -170,46 +189,65 @@ describe("SealedIntents", () => {
       provider.connection, owner, tokenOutMint, owner.publicKey
     )).address;
 
-    // Solver needs token_out to pay user
-    solverTokenOutATA = (await getOrCreateAssociatedTokenAccount(
-      provider.connection, owner, tokenOutMint, solver.publicKey
-    )).address;
-
-    // Solver needs a token_in ATA to receive from vault (must exist before execute_swap)
-    solverTokenInATA = (await getOrCreateAssociatedTokenAccount(
-      provider.connection, owner, tokenInMint, solver.publicKey
-    )).address;
+    solverTokenOutATAs = [];
+    solverTokenInATAs = [];
+    for (const solver of solvers) {
+      solverTokenOutATAs.push(
+        (
+          await getOrCreateAssociatedTokenAccount(
+            provider.connection,
+            owner,
+            tokenOutMint,
+            solver.publicKey
+          )
+        ).address
+      );
+      solverTokenInATAs.push(
+        (
+          await getOrCreateAssociatedTokenAccount(
+            provider.connection,
+            owner,
+            tokenInMint,
+            solver.publicKey
+          )
+        ).address
+      );
+    }
 
     // ── Mint test tokens ───────────────────────────────────────────────────
-    await mintTo(provider.connection, owner, tokenInMint,  ownerTokenInATA,  owner, MINT_SUPPLY);
-    await mintTo(provider.connection, owner, tokenOutMint, solverTokenOutATA, owner, MINT_SUPPLY);
+    await mintTo(provider.connection, owner, tokenInMint, ownerTokenInATA, owner, MINT_SUPPLY);
+    for (const solverTokenOutATA of solverTokenOutATAs) {
+      await mintTo(provider.connection, owner, tokenOutMint, solverTokenOutATA, owner, MINT_SUPPLY);
+    }
     console.log(`   Minted ${MINT_SUPPLY} token_in  → owner`);
-    console.log(`   Minted ${MINT_SUPPLY} token_out → solver`);
+    console.log(`   Minted ${MINT_SUPPLY} token_out → each solver`);
 
     // ── MXE key + comp def ─────────────────────────────────────────────────
     mxePublicKey = await getMXEPublicKeyWithRetry(provider, program.programId);
     console.log("   MXE x25519 pubkey:", mxePublicKey);
 
-    // Always upload the circuit first — idempotent, safe to call even when comp def exists.
-    // MXE nodes must have the circuit BEFORE the computation can run.
-    console.log("\n=== Uploading circuit to MXE ===");
-    const rawCircuit = fs.readFileSync("build/determine_winner.arcis");
-    await uploadCircuit(provider, "determine_winner", program.programId, rawCircuit, true);
-    console.log("   Circuit uploaded ✓");
-
-    // Comp def is global and persists on devnet — funder pays once, safe to retry.
+    // The comp def persists on devnet, so this init is safe to retry.
     console.log("\n=== Initializing Computation Definition ===");
     try {
-      await initCompDef(program, funder, "determine_winner");
-      console.log("   determine_winner comp def initialized ✓");
+      const didInit = await initCompDef(program, funder, "determine_winner");
+      console.log(
+        didInit
+          ? "   determine_winner comp def initialized ✓"
+          : "   determine_winner comp def already exists ✓"
+      );
     } catch (e: any) {
-      console.log("   determine_winner comp def already exists ✓");
+      console.log("   determine_winner comp def init failed");
+      console.log("   init message:", getErrorMessage(e));
+      throw e;
     }
+
+    console.log("\n=== Offchain Circuit Mode ===");
+    console.log("   determine_winner circuit will be fetched from DETERMINE_WINNER_CIRCUIT_URL ✓");
   });
 
   // Sweep leftover SOL from fresh keypairs back to funder so nothing is stranded.
   after(async () => {
-    for (const kp of [owner, solver]) {
+    for (const kp of [owner, ...solvers]) {
       try {
         const balance = await provider.connection.getBalance(kp.publicKey, "confirmed");
         const fee = 5000; // leave enough for the tx fee itself
@@ -223,7 +261,9 @@ describe("SealedIntents", () => {
           );
           await sendAndConfirmTransaction(provider.connection, sweepTx, [kp], { commitment: "confirmed" });
         }
-      } catch (_) { /* best-effort sweep, ignore errors */ }
+      } catch (e) {
+        console.log(`   non-fatal sweep failed for ${kp.publicKey.toBase58()}: ${getErrorMessage(e)}`);
+      }
     }
     console.log("\n   Leftover SOL swept back to funder ✓");
   });
@@ -240,9 +280,7 @@ describe("SealedIntents", () => {
       const BID_AMOUNTS        = [BigInt(300), BigInt(900), BigInt(600)];
       const EXPECTED_FILL      = 900;      // highest bid wins
 
-      // Solver's Solana pubkey is encrypted inside each bid so MPC can reveal it
-      const solverPubkeyBytes = solver.publicKey.toBytes();
-      const { lo: solverLo, hi: solverHi } = splitPubkeyToU128s(solverPubkeyBytes);
+      const expectedWinner = solvers[1];
 
       // ── Derive PDAs ────────────────────────────────────────────────────────
       const [intentPDA] = PublicKey.findProgramAddressSync(
@@ -255,10 +293,10 @@ describe("SealedIntents", () => {
       );
 
       // ── Snapshot balances before ──────────────────────────────────────────
-      const ownerTokenInBefore  = (await getAccount(provider.connection, ownerTokenInATA)).amount;
-      const solverTokenOutBefore = (await getAccount(provider.connection, solverTokenOutATA)).amount;
+      const ownerTokenInBefore = (await getAccount(provider.connection, ownerTokenInATA)).amount;
+      const solverTokenOutBefore = (await getAccount(provider.connection, solverTokenOutATAs[1])).amount;
       console.log("   owner  token_in  before:", ownerTokenInBefore.toString());
-      console.log("   solver token_out before:", solverTokenOutBefore.toString());
+      console.log("   winning solver token_out before:", solverTokenOutBefore.toString());
 
       // ── Encrypt min_fill (user-side) ──────────────────────────────────────
       const userPrivKey    = x25519.utils.randomSecretKey();
@@ -270,8 +308,6 @@ describe("SealedIntents", () => {
 
       // ── Step 1: create_intent — deposits AMOUNT_IN token_in into vault ────
       console.log("Step 1: Creating intent (deposits token_in into vault)...");
-
-      const intentCreatedPromise = awaitEvent("intentCreatedEvent", intentPDA);
 
       const createSig = await program.methods
         .createIntent(
@@ -306,17 +342,19 @@ describe("SealedIntents", () => {
       expect(ownerTokenInAfterDeposit).to.equal(ownerTokenInBefore - BigInt(AMOUNT_IN));
       console.log("   Owner token_in decreased by", AMOUNT_IN, "✓");
 
-      const intentCreatedEvent = await intentCreatedPromise;
-      console.log("   Intent:", intentCreatedEvent.intent.toBase58());
-      console.log("   token_in_mint:", intentCreatedEvent.tokenInMint.toBase58());
-      console.log("   token_out_mint:", intentCreatedEvent.tokenOutMint.toBase58());
+      const createdIntent = await program.account.intentAccount.fetch(intentPDA);
+      console.log("   Intent:", intentPDA.toBase58());
+      console.log("   token_in_mint:", createdIntent.tokenInMint.toBase58());
+      console.log("   token_out_mint:", createdIntent.tokenOutMint.toBase58());
 
       // ── Step 2: submit_bid — 3 encrypted bids from solver ─────────────────
       const bidPDAs: PublicKey[] = [];
 
       for (let i = 0; i < BID_AMOUNTS.length; i++) {
         const fillAmount = BID_AMOUNTS[i];
-        console.log(`\nStep 2.${i + 1}: Solver submitting bid of ${fillAmount}...`);
+        const solver = solvers[i];
+        const { lo: solverLo, hi: solverHi } = splitPubkeyToU128s(solver.publicKey.toBytes());
+        console.log(`\nStep 2.${i + 1}: Solver ${i + 1} submitting bid of ${fillAmount}...`);
 
         // Each bid: fresh ephemeral X25519 keypair; encrypts (solver_lo, solver_hi, fill_amount)
         const solverPrivKey  = x25519.utils.randomSecretKey();
@@ -328,6 +366,10 @@ describe("SealedIntents", () => {
 
         const [bidPDA] = PublicKey.findProgramAddressSync(
           [Buffer.from("bid"), intentPDA.toBuffer(), Buffer.from([i])],
+          program.programId
+        );
+        const [solverBidMarker] = PublicKey.findProgramAddressSync(
+          [Buffer.from("solver_bid"), intentPDA.toBuffer(), solver.publicKey.toBuffer()],
           program.programId
         );
         bidPDAs.push(bidPDA);
@@ -344,7 +386,8 @@ describe("SealedIntents", () => {
             solver: solver.publicKey,
             intent: intentPDA,
             bid:    bidPDA,
-          })
+            solverBidMarker,
+          } as any)
           .signers([solver])   // solver signs and pays rent for its BidAccount
           .rpc({ skipPreflight: true, commitment: "confirmed" });
 
@@ -365,13 +408,11 @@ describe("SealedIntents", () => {
         await new Promise((r) => setTimeout(r, 2000));
       }
 
-      const biddingClosedPromise = awaitEvent("biddingClosedEvent", intentPDA);
       await program.methods
         .closeBidding()
         .accountsPartial({ intent: intentPDA })
         .rpc({ skipPreflight: true, commitment: "confirmed" });
 
-      await biddingClosedPromise;
       console.log("   Bidding closed ✓");
 
       const closedIntent = await program.account.intentAccount.fetch(intentPDA);
@@ -380,29 +421,55 @@ describe("SealedIntents", () => {
       // ── Step 4: determine_winner — one MPC call settles the auction ────────
       console.log("\nStep 4: Triggering batch MPC...");
 
-      const winnerRevealedPromise = awaitEvent("winnerRevealedEvent", intentPDA);
-      const compOffset = new anchor.BN(randomBytes(8), "hex");
+      const compOffset = new anchor.BN(randomBytes(8));
 
-      await program.methods
-        .determineWinner(compOffset)
-        .accountsPartial({
-          caller:             owner.publicKey,  // anyone can trigger settlement
-          intent:             intentPDA,
-          computationAccount: getComputationAccAddress(arciumEnv.arciumClusterOffset, compOffset),
-          clusterAccount,
-          mxeAccount:         getMXEAccAddress(program.programId),
-          mempoolAccount:     getMempoolAccAddress(arciumEnv.arciumClusterOffset),
-          executingPool:      getExecutingPoolAccAddress(arciumEnv.arciumClusterOffset),
-          compDefAccount:     getCompDefAccAddress(
-            program.programId,
-            Buffer.from(getCompDefAccOffset("determine_winner")).readUInt32LE()
-          ),
-        })
-        .remainingAccounts(
-          bidPDAs.map((pubkey) => ({ pubkey, isWritable: false, isSigner: false }))
-        )
-        .signers([owner])
-        .rpc({ skipPreflight: true, commitment: "confirmed" });
+      const compDefOffset = Buffer.from(getCompDefAccOffset("determine_winner")).readUInt32LE();
+      // sign_pda_account: Arcium signer PDA derived from the Arcium program (not our program).
+      // The IDL omits the `program` field so Anchor can't auto-resolve it — must pass explicitly.
+      // const [signPdaAccount] = PublicKey.findProgramAddressSync(
+      //   [Buffer.from("ArciumSignerAccount")],
+      //   getArciumProgramId()
+      // );
+      const [signPdaAccount] = PublicKey.findProgramAddressSync(
+        [Buffer.from("ArciumSignerAccount")],
+        program.programId
+      );
+      const computationAccount = getComputationAccAddress(arciumEnv.arciumClusterOffset, compOffset);
+      const mxeAccount         = getMXEAccAddress(program.programId);
+      const mempoolAccount     = getMempoolAccAddress(arciumEnv.arciumClusterOffset);
+      const executingPool      = getExecutingPoolAccAddress(arciumEnv.arciumClusterOffset);
+      const compDefAccount     = getCompDefAccAddress(program.programId, compDefOffset);
+      try {
+        const determineWinnerTx = await program.methods
+          .determineWinner(compOffset)
+          .accountsPartial({
+            caller:             owner.publicKey,
+            intent:             intentPDA,
+            signPdaAccount,
+            computationAccount,
+            clusterAccount,
+            mxeAccount,
+            mempoolAccount,
+            executingPool,
+            compDefAccount,
+          })
+          .remainingAccounts(
+            bidPDAs.map((pubkey) => ({ pubkey, isWritable: false, isSigner: false }))
+          )
+          .transaction();
+
+        determineWinnerTx.feePayer = owner.publicKey;
+        const latest = await provider.connection.getLatestBlockhash("confirmed");
+        determineWinnerTx.recentBlockhash = latest.blockhash;
+        await sendAndConfirmTransaction(provider.connection, determineWinnerTx, [owner], {
+          skipPreflight: true,
+          commitment: "confirmed",
+        });
+      } catch (e: any) {
+        console.log("\n[determineWinner error]", e.message);
+        if (e.logs) console.log("Logs:", e.logs);
+        throw e;
+      }
 
       // Status must flip to Determining immediately (double-call protection)
       const determiningIntent = await program.account.intentAccount.fetch(intentPDA);
@@ -411,21 +478,19 @@ describe("SealedIntents", () => {
 
       await awaitComputationFinalization(provider, compOffset, program.programId, "confirmed");
 
-      const winnerRevealedEvent = await winnerRevealedPromise;
+      const settledIntent = await program.account.intentAccount.fetch(intentPDA) as any;
       console.log("\n=== MPC Result ===");
-      console.log("   Winner bytes:", Buffer.from(winnerRevealedEvent.winner).toString("hex"));
-      console.log("   Fill amount:", winnerRevealedEvent.fillAmount.toNumber());
+      console.log("   Winning bid index:", settledIntent.winningBidIndex);
+      console.log("   Fill amount:", settledIntent.fillAmount.toNumber());
 
       // Highest bid (900) must win
-      expect(winnerRevealedEvent.fillAmount.toNumber()).to.equal(EXPECTED_FILL);
-      // Winner bytes must match solver's Solana pubkey
-      expect(Buffer.from(winnerRevealedEvent.winner).toString("hex"))
-        .to.equal(Buffer.from(solverPubkeyBytes).toString("hex"));
-      console.log("   Winner = solver pubkey ✓");
+      expect(settledIntent.fillAmount.toNumber()).to.equal(EXPECTED_FILL);
+      expect(settledIntent.winningBidIndex).to.equal(1);
+      console.log("   Winner = bid index 1 ✓");
       console.log("   Fill amount = 900 ✓");
 
-      const settledIntent = await program.account.intentAccount.fetch(intentPDA);
       expect(settledIntent.status).to.deep.equal({ settled: {} });
+      expect(settledIntent.winningBidIndex).to.equal(1);
       expect(settledIntent.fillAmount.toNumber()).to.equal(EXPECTED_FILL);
       console.log("   Status: Settled ✓, execution_deadline set ✓");
 
@@ -434,28 +499,26 @@ describe("SealedIntents", () => {
       console.log("   solver deposits", EXPECTED_FILL, "token_out → owner receives");
       console.log("   vault  releases", AMOUNT_IN,    "token_in  → solver receives");
 
-      const swapExecutedPromise = awaitEvent("swapExecutedEvent", intentPDA);
-
       await program.methods
         .executeSwap()
         .accountsPartial({
-          winner:                 solver.publicKey,
+          winner:                 expectedWinner.publicKey,
+          bid:                    bidPDAs[1],
           intent:                 intentPDA,
           user:                   owner.publicKey,        // intent.user — receives token_out
           tokenInMint:            tokenInMint,
           tokenOutMint:           tokenOutMint,
           vault:                  vaultPDA,
-          winnerTokenIn:          solverTokenInATA,       // solver receives token_in from vault
-          winnerTokenOut:         solverTokenOutATA,      // solver pays token_out
+          winnerTokenIn:          solverTokenInATAs[1],   // solver receives token_in from vault
+          winnerTokenOut:         solverTokenOutATAs[1],  // solver pays token_out
           userTokenOut:           ownerTokenOutATA,       // owner receives token_out
           tokenProgram:           TOKEN_PROGRAM_ID,
           associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-        })
-        .signers([solver])
+        } as any)
+        .signers([expectedWinner])
         .rpc({ skipPreflight: true, commitment: "confirmed" });
 
-      await swapExecutedPromise;
-      console.log("   SwapExecutedEvent received ✓");
+      console.log("   execute_swap transaction confirmed ✓");
 
       // ── Final assertions ───────────────────────────────────────────────────
 
@@ -470,7 +533,7 @@ describe("SealedIntents", () => {
       console.log("   Status: Executed ✓");
 
       // Solver received AMOUNT_IN of token_in from vault
-      const solverTokenInFinal = (await getAccount(provider.connection, solverTokenInATA)).amount;
+      const solverTokenInFinal = (await getAccount(provider.connection, solverTokenInATAs[1])).amount;
       expect(Number(solverTokenInFinal)).to.equal(AMOUNT_IN);
       console.log("   Solver received", AMOUNT_IN, "token_in ✓");
 
@@ -480,7 +543,7 @@ describe("SealedIntents", () => {
       console.log("   Owner received", EXPECTED_FILL, "token_out ✓");
 
       // Solver paid EXPECTED_FILL of token_out (balance decreased)
-      const solverTokenOutFinal = (await getAccount(provider.connection, solverTokenOutATA)).amount;
+      const solverTokenOutFinal = (await getAccount(provider.connection, solverTokenOutATAs[1])).amount;
       expect(solverTokenOutFinal).to.equal(solverTokenOutBefore - BigInt(EXPECTED_FILL));
       console.log("   Solver token_out decreased by", EXPECTED_FILL, "✓");
 
@@ -490,11 +553,12 @@ describe("SealedIntents", () => {
 
   // ── Helpers ──────────────────────────────────────────────────────────────────
 
+  // Ensures the determine_winner computation definition exists before tests run.
   async function initCompDef(
     program: Program<SealedBidAuction>,
     owner: anchor.web3.Keypair,
     circuitName: string
-  ): Promise<string> {
+  ): Promise<boolean> {
     const baseSeedCompDefAcc = getArciumAccountBaseSeed("ComputationDefinitionAccount");
     const offset = getCompDefAccOffset(circuitName);
 
@@ -508,9 +572,15 @@ describe("SealedIntents", () => {
     const mxeAcc        = await arciumProgram.account.mxeAccount.fetch(mxeAccount);
     const lutAddress    = getLookupTableAddress(program.programId, mxeAcc.lutOffsetSlot);
 
-    let sig: string;
+    try {
+      await arciumProgram.account.computationDefinitionAccount.fetch(compDefPDA);
+      return false;
+    } catch (_) {
+      // Missing comp-def means this fresh program needs one on-chain init.
+    }
+
     if (circuitName === "determine_winner") {
-      sig = await program.methods
+      await program.methods
         .initDetermineWinnerCompDef()
         .accounts({
           compDefAccount:     compDefPDA,
@@ -520,36 +590,54 @@ describe("SealedIntents", () => {
         })
         .signers([owner])
         .rpc({ skipPreflight: true, commitment: "confirmed" });
+      return true;
     } else {
       throw new Error(`Unknown circuit: ${circuitName}`);
     }
-
-    return sig;
   }
 });
 
 // ── Module-level helpers ──────────────────────────────────────────────────────
 
+// Retries MXE key discovery because devnet indexing can lag right after deployment.
 async function getMXEPublicKeyWithRetry(
   provider: anchor.AnchorProvider,
   programId: PublicKey,
-  maxRetries = 20,
-  retryDelayMs = 500
+  maxRetries = 60,
+  retryDelayMs = 2000
 ): Promise<Uint8Array> {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       const key = await getMXEPublicKey(provider, programId);
       if (key) return key;
     } catch (e) {
-      console.log(`Attempt ${attempt} failed:`, e);
+      if (attempt % 5 === 0) console.log(`   still waiting for MXE utility key... (${attempt}/${maxRetries})`);
     }
     if (attempt < maxRetries)
       await new Promise((r) => setTimeout(r, retryDelayMs));
   }
-  throw new Error(`Failed to fetch MXE public key after ${maxRetries} attempts`);
+  throw new Error(
+    `Failed to fetch MXE public key after ${maxRetries} attempts. ` +
+    `Your Arcium MXE is likely not initialized on devnet for this program. ` +
+    `Run 'arcium deploy --cluster-offset 456 ...' before running devnet tests.`
+  );
 }
 
+// Loads a Solana keypair from the standard JSON array format.
 function readKpJson(path: string): anchor.web3.Keypair {
   const file = fs.readFileSync(path);
   return anchor.web3.Keypair.fromSecretKey(new Uint8Array(JSON.parse(file.toString())));
+}
+
+// Extracts the useful part of RPC/Anchor errors without dumping huge objects.
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+// Fails fast when a required environment variable is missing.
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  return value;
 }
