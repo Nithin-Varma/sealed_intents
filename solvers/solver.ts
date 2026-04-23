@@ -211,11 +211,19 @@ async function triggerDetermineWinner(
   );
   const compOffset = new BN(randomBytes(8));
 
+  // signPdaAccount: Arcium signer PDA derived from our program — IDL omits `program` field
+  // so Anchor 0.32 can't auto-resolve it; compute and pass explicitly.
+  const [signPdaAccount] = PublicKey.findProgramAddressSync(
+    [Buffer.from("ArciumSignerAccount")],
+    program.programId
+  );
+
   await program.methods
     .determineWinner(compOffset)
     .accountsPartial({
       caller:             caller.publicKey,
       intent:             intentPDA,
+      signPdaAccount,
       computationAccount: getComputationAccAddress(arciumEnv.arciumClusterOffset, compOffset),
       clusterAccount,
       mxeAccount:         getMXEAccAddress(program.programId),
@@ -225,7 +233,7 @@ async function triggerDetermineWinner(
         program.programId,
         Buffer.from(getCompDefAccOffset("determine_winner")).readUInt32LE()
       ),
-    })
+    } as any)
     .remainingAccounts(bidPDAs.map(pubkey => ({ pubkey, isWritable: false, isSigner: false })))
     .signers([caller])
     .rpc({ skipPreflight: true, commitment: "confirmed" });

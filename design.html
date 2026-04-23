@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>parleySwap — Swap blind. Win fair.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>tailwind.config={theme:{extend:{fontFamily:{sans:['Inter','sans-serif'],mono:['JetBrains Mono','monospace']}}}}</script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#080B14;color:#F1F5F9;font-family:'Inter',sans-serif;min-height:100vh;overflow-x:hidden}
+#root{min-height:100vh}
+
+/* ── BACKGROUND ── */
+.grid-bg{background-image:linear-gradient(rgba(124,58,237,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(124,58,237,.055) 1px,transparent 1px);background-size:56px 56px}
+.dot-grid{background-image:radial-gradient(rgba(148,163,184,.07) 1px,transparent 1px);background-size:30px 30px}
+
+/* ── ORBS ── */
+.orb{position:absolute;border-radius:50%;pointer-events:none;filter:blur(90px)}
+@keyframes o1{0%,100%{transform:translate(0,0)}40%{transform:translate(50px,-40px)}70%{transform:translate(-30px,60px)}}
+@keyframes o2{0%,100%{transform:translate(0,0)}35%{transform:translate(-70px,40px)}65%{transform:translate(60px,-50px)}}
+@keyframes o3{0%,100%{transform:translate(0,0)}30%{transform:translate(40px,50px)}70%{transform:translate(-50px,-30px)}}
+.ob1{width:600px;height:600px;background:radial-gradient(circle,rgba(124,58,237,.15) 0%,transparent 65%);animation:o1 24s ease-in-out infinite;top:-180px;left:-100px}
+.ob2{width:500px;height:500px;background:radial-gradient(circle,rgba(6,182,212,.09) 0%,transparent 65%);animation:o2 30s ease-in-out infinite;bottom:-60px;right:-80px}
+.ob3{width:400px;height:400px;background:radial-gradient(circle,rgba(99,102,241,.07) 0%,transparent 65%);animation:o3 20s ease-in-out infinite;top:35%;left:38%}
+
+/* ── GLASS ── */
+.glass{background:rgba(14,20,32,.78);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);border:1px solid rgba(255,255,255,.06)}
+.glass-d{background:rgba(8,12,22,.9);backdrop-filter:blur(32px);-webkit-backdrop-filter:blur(32px);border:1px solid rgba(255,255,255,.07)}
+
+/* ── GLOW ── */
+.card-glow{box-shadow:0 0 0 1px rgba(124,58,237,.14),0 8px 48px rgba(0,0,0,.6),0 0 80px rgba(124,58,237,.09)}
+
+/* ── TEXT ── */
+.gt{background:linear-gradient(125deg,#c4b5fd 0%,#818cf8 30%,#38bdf8 65%,#67e8f9 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.gt-warm{background:linear-gradient(125deg,#fbbf24,#f59e0b 40%,#ef4444 70%,#a855f7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.gt-green{background:linear-gradient(125deg,#34d399,#10b981 50%,#06b6d4);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+
+/* ── BUTTONS ── */
+@keyframes shim{0%{background-position:-300% center}100%{background-position:300% center}}
+.btn-p{background:linear-gradient(110deg,#4c1d95,#7c3aed,#6366f1,#0891b2,#06b6d4,#6366f1,#7c3aed);background-size:400% 100%;border:none;color:#fff;font-weight:700;font-family:'Inter',sans-serif;cursor:pointer;transition:box-shadow .3s,transform .15s;letter-spacing:-.01em}
+.btn-p:hover{animation:shim 2s linear infinite;box-shadow:0 0 32px rgba(124,58,237,.5),0 0 60px rgba(6,182,212,.2);transform:translateY(-1px)}
+.btn-p:active{transform:translateY(0)}
+.btn-o{background:transparent;border:1px solid rgba(124,58,237,.4);color:#c4b5fd;font-weight:600;font-family:'Inter',sans-serif;cursor:pointer;transition:all .2s;letter-spacing:-.01em}
+.btn-o:hover{background:rgba(124,58,237,.1);border-color:rgba(124,58,237,.65)}
+
+/* ── ANIMATIONS ── */
+@keyframes fadeUp{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+.fu{animation:fadeUp .5s ease-out forwards}
+.fi{animation:fadeIn .4s ease-out both}
+
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{animation:spin 2s linear infinite}
+
+@keyframes pulse2{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.5);opacity:.45}}
+.pdot{animation:pulse2 1.6s ease-in-out infinite}
+
+@keyframes bidIn{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:translateX(0)}}
+.bslide{animation:bidIn .32s ease-out}
+
+@keyframes confetti{0%{transform:translateY(0) rotate(0deg) scale(1);opacity:1}100%{transform:translateY(-150px) rotate(720deg) scale(0);opacity:0}}
+.cp{animation:confetti 1.5s ease-out forwards}
+
+@keyframes goldA{0%,100%{box-shadow:0 0 40px rgba(245,158,11,.35),0 0 80px rgba(168,85,247,.25)}50%{box-shadow:0 0 70px rgba(245,158,11,.6),0 0 140px rgba(168,85,247,.45)}}
+.gold-aura{animation:goldA 1.8s ease-in-out infinite}
+
+@keyframes mpcS{to{stroke-dashoffset:-502}}
+.mpc-s{animation:mpcS 2.2s linear infinite}
+
+@keyframes nodeGlow{0%,100%{filter:drop-shadow(0 0 6px rgba(124,58,237,.5))}50%{filter:drop-shadow(0 0 14px rgba(124,58,237,.85))}}
+.nglow{animation:nodeGlow 2.5s ease-in-out infinite}
+
+@keyframes shieldPulse{0%,100%{filter:drop-shadow(0 0 5px rgba(124,58,237,.5))}50%{filter:drop-shadow(0 0 14px rgba(124,58,237,.9))}}
+.spulse{animation:shieldPulse 2s ease-in-out infinite}
+
+/* ── NAV ── */
+.nav-b{background:rgba(8,11,20,.9) !important;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+
+/* ── TOKEN ROW ── */
+.trow:hover{background:rgba(124,58,237,.1)}
+
+/* ── INPUT ── */
+.ai{background:transparent;color:#F1F5F9;outline:none;caret-color:#a855f7;font-family:'JetBrains Mono',monospace;width:100%;text-align:right}
+.ai::placeholder{color:rgba(71,85,105,.6)}
+
+/* ── SCROLLBAR ── */
+::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:#1a2235;border-radius:2px}
+
+/* ── DIAG NODE ── */
+.dnode{transition:filter .3s}
+.dnode:hover{filter:brightness(1.3)}
+
+/* ── SECTION DIVIDER ── */
+.sec-div{width:100%;height:1px;background:linear-gradient(90deg,transparent,rgba(124,58,237,.25),rgba(6,182,212,.15),transparent)}
+
+/* ── COMPARE CARD ── */
+.compare-bad{background:rgba(239,68,68,.05);border:1px solid rgba(239,68,68,.15)}
+.compare-good{background:rgba(16,185,129,.05);border:1px solid rgba(16,185,129,.15)}
+
+/* ── COUNTER ── */
+@keyframes countAnim{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+.canim{animation:countAnim .7s cubic-bezier(.34,1.56,.64,1) both}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+const TWEAKS_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "primaryColor": "#7C3AED",
+  "accentColor": "#06B6D4",
+  "animSpeed": 1,
+  "showGlow": false
+}/*EDITMODE-END*/;
+
+const TOKENS = [
+  {symbol:'SOL',name:'Solana',color:'#9945FF',bg:'#1a0d33',bal:'12.45',price:158.4},
+  {symbol:'USDC',name:'USD Coin',color:'#2775CA',bg:'#0a1a2e',bal:'1,240.00',price:1},
+  {symbol:'BONK',name:'Bonk',color:'#F7931A',bg:'#2a1800',bal:'4,200,000',price:0.000024},
+  {symbol:'JTO',name:'Jito',color:'#30D5C8',bg:'#001a1a',bal:'88.2',price:3.2},
+  {symbol:'WIF',name:'dogwifhat',color:'#E55B20',bg:'#2a0f00',bal:'320.5',price:2.1},
+  {symbol:'PYTH',name:'Pyth Network',color:'#E6DAFE',bg:'#1a1530',bal:'500.0',price:0.42},
+];
+const MOCK_INTENTS = [
+  {id:'INT-001',sell:'2.5 SOL',buy:'USDC',minFill:'400 USDC',status:'open',time:'0:22',solvers:4},
+  {id:'INT-002',sell:'500 USDC',buy:'SOL',minFill:'3.0 SOL',status:'computing',time:'—',solvers:7},
+  {id:'INT-003',sell:'100 USDC',buy:'JTO',minFill:'12 JTO',status:'settled',time:'2m ago',fill:'14.2 JTO'},
+  {id:'INT-004',sell:'1.0 SOL',buy:'USDC',minFill:'155 USDC',status:'executed',time:'18m ago',fill:'162 USDC'},
+  {id:'INT-005',sell:'200 USDC',buy:'BONK',minFill:'700K BONK',status:'failed',time:'1h ago',fill:'—'},
+];
+const FEED_INIT = [
+  {addr:'7xKp...3mNq',sell:'3.2 SOL',buy:'USDC',ago:'3s'},
+  {addr:'9vRt...8bLw',sell:'1000 USDC',buy:'SOL',ago:'11s'},
+  {addr:'3hFm...2cXp',sell:'44 JTO',buy:'USDC',ago:'28s'},
+  {addr:'Bk9s...7qAz',sell:'0.8 SOL',buy:'WIF',ago:'45s'},
+];
+
+/* ── ICONS ── */
+const ILock=({s=13,c='#A855F7'})=><svg width={s} height={s} viewBox="0 0 16 16" fill="none"><rect x="3" y="7" width="10" height="8" rx="2" fill={c} fillOpacity=".18" stroke={c} strokeWidth="1.5"/><path d="M5 7V5a3 3 0 016 0v2" stroke={c} strokeWidth="1.5" strokeLinecap="round"/><circle cx="8" cy="11" r="1.5" fill={c}/></svg>;
+const IShield=({s=16,c='#A855F7'})=><svg width={s} height={s} viewBox="0 0 16 16" fill="none"><path d="M8 2L3 4.5V8c0 3 2.5 5 5 6 2.5-1 5-3 5-6V4.5L8 2z" fill={c} fillOpacity=".18" stroke={c} strokeWidth="1.5" strokeLinejoin="round"/><path d="M5.5 8l1.5 1.5 3-3" stroke={c} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+const IChev=({s=11,c='#64748b'})=><svg width={s} height={s} viewBox="0 0 12 12" fill="none"><path d="M3 4.5l3 3 3-3" stroke={c} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+const IArrow=()=><svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M9 3.5v11M5.5 11l3.5 3.5 3.5-3.5M12.5 7L9 3.5 5.5 7" stroke="white" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+const TIcon=({t,sz=24})=><div style={{width:sz,height:sz,borderRadius:'50%',background:t.bg,border:`1.5px solid ${t.color}50`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:sz*.34,fontWeight:700,color:t.color,flexShrink:0}}>{t.symbol.slice(0,2)}</div>;
+
+/* ── LOGO ── */
+function Logo({onClick}){
+  return <div style={{display:'flex',alignItems:'center',gap:9,cursor:'pointer'}} onClick={()=>onClick('home')}>
+    <svg width="28" height="28" viewBox="0 0 30 30" fill="none">
+      <path d="M4 5h14a3 3 0 013 3v6a3 3 0 01-3 3H9l-4 4V5z" fill="#7C3AED" fillOpacity=".2" stroke="#9b72f5" strokeWidth="1.4"/>
+      <path d="M12 11h14a3 3 0 013 3v6a3 3 0 01-3 3h-9l-4 4V11z" fill="#06B6D4" fillOpacity=".17" stroke="#38d4ea" strokeWidth="1.4"/>
+    </svg>
+    <span style={{fontWeight:800,fontSize:15.5,letterSpacing:'-.035em'}}>
+      <span className="gt">parley</span><span style={{color:'#f1f5f9'}}>Swap</span>
+    </span>
+  </div>;
+}
+
+/* ── NAV ── */
+function Nav({page,setPage,connected,setConnected}){
+  const [sc,setSc]=useState(false);
+  useEffect(()=>{const f=()=>setSc(window.scrollY>8);window.addEventListener('scroll',f);return()=>window.removeEventListener('scroll',f);},[]);
+  const NL=({id,l})=>(
+    <button onClick={()=>setPage(id)} style={{background:'none',border:'none',cursor:'pointer',fontSize:13.5,fontWeight:500,color:page===id?'#f1f5f9':'#64748b',padding:'6px 0',position:'relative',transition:'color .2s',fontFamily:'Inter'}}>
+      {l}
+      {page===id&&<div style={{position:'absolute',bottom:-2,left:0,right:0,height:2,background:'linear-gradient(90deg,#7c3aed,#06b6d4)',borderRadius:2}}/>}
+    </button>
+  );
+  return <nav className={sc?'nav-b':''} style={{position:'sticky',top:0,zIndex:100,transition:'background .3s',borderBottom:'1px solid rgba(255,255,255,.04)'}}>
+    <div style={{maxWidth:1180,margin:'0 auto',padding:'0 28px',display:'flex',alignItems:'center',justifyContent:'space-between',height:58}}>
+      <Logo onClick={setPage}/>
+      <div style={{display:'flex',gap:28}}><NL id="home" l="Home"/><NL id="swap" l="Swap"/><NL id="intents" l="My Intents"/><NL id="auction" l="Live Auction"/></div>
+      <button onClick={()=>setConnected(c=>!c)} style={{borderRadius:10,padding:'7px 15px',color:'#f1f5f9',cursor:'pointer',fontSize:13,fontWeight:600,display:'flex',alignItems:'center',gap:7,fontFamily:'Inter',transition:'all .2s',background:connected?'rgba(124,58,237,.14)':'transparent',border:`1px solid rgba(124,58,237,${connected?.45:.5})`}}>
+        {connected
+          ?<><div style={{width:7,height:7,borderRadius:'50%',background:'#10B981'}} className="pdot"/><span style={{fontFamily:'JetBrains Mono,monospace',fontSize:11.5}}>7xKp...3mNq</span><span style={{color:'#94a3b8',fontSize:11}}>12.45 SOL</span></>
+          :<><ILock s={13} c="#a78bfa"/>Connect Wallet</>}
+      </button>
+    </div>
+  </nav>;
+}
+
+/* ── TOKEN SELECTOR ── */
+function TokenSelector({token,onSelect,align='left'}){
+  const [open,setOpen]=useState(false);
+  const ref=useRef();
+  useEffect(()=>{const f=e=>{if(ref.current&&!ref.current.contains(e.target))setOpen(false)};document.addEventListener('mousedown',f);return()=>document.removeEventListener('mousedown',f);},[]);
+  return <div ref={ref} style={{position:'relative',flexShrink:0}}>
+    <button onClick={()=>setOpen(o=>!o)} style={{display:'flex',alignItems:'center',gap:7,background:'rgba(8,11,20,.65)',border:`1px solid ${open?'rgba(124,58,237,.5)':'rgba(255,255,255,.08)'}`,borderRadius:12,padding:'8px 11px',cursor:'pointer',fontFamily:'Inter',transition:'border-color .2s'}}>
+      <TIcon t={token} sz={22}/><span style={{color:'#f1f5f9',fontWeight:700,fontSize:14.5}}>{token.symbol}</span><IChev/>
+    </button>
+    {open&&<div className="glass fu" style={{position:'absolute',top:'calc(100% + 8px)',[align]:0,width:212,borderRadius:14,padding:6,zIndex:60,boxShadow:'0 24px 48px rgba(0,0,0,.75)',animationDuration:'.2s'}}>
+      {TOKENS.map(t=><div key={t.symbol} className="trow" onClick={()=>{onSelect(t);setOpen(false)}} style={{display:'flex',alignItems:'center',gap:10,padding:'9px 10px',borderRadius:8,cursor:'pointer',transition:'background .15s'}}>
+        <TIcon t={t} sz={28}/><div><div style={{color:'#f1f5f9',fontWeight:600,fontSize:13}}>{t.symbol}</div><div style={{color:'#475569',fontSize:11}}>{t.name}</div></div>
+        <div style={{marginLeft:'auto',color:'#64748b',fontSize:11,fontFamily:'JetBrains Mono,monospace'}}>{t.bal}</div>
+      </div>)}
+    </div>}
+  </div>;
+}
+
+/* ── SWAP CARD (compact variant for hero) ── */
+function SwapCardHero({connected,setPage}){
+  const [fT,setFT]=useState(TOKENS[0]);
+  const [tT,setTT]=useState(TOKENS[1]);
+  const [fA,setFA]=useState('');
+  const [toA,setToA]=useState('');
+  const [mf,setMf]=useState('');
+  const [win,setWin]=useState('30s');
+  const [rot,setRot]=useState(0);
+  const [focF,setFocF]=useState(false);
+  const [focT,setFocT]=useState(false);
+
+  const calc=(v,ft,tt)=>{if(!v||isNaN(v)){setToA('');return;}setToA(((parseFloat(v)*ft.price)/tt.price).toFixed(4))};
+  const hF=v=>{setFA(v);calc(v,fT,tT)};
+  const hSwap=()=>{setFT(tT);setTT(fT);setFA(toA);calc(toA,tT,fT);setRot(r=>r+180)};
+  const ready=fA&&toA&&mf;
+
+  return <div className="card-glow" style={{width:'100%',maxWidth:420,borderRadius:22,position:'relative'}}>
+    <div style={{position:'absolute',inset:-50,background:'radial-gradient(circle at 50% 40%,rgba(124,58,237,.14) 0%,transparent 60%)',pointerEvents:'none',zIndex:0,borderRadius:40}}/>
+    <div className="glass-d" style={{borderRadius:22,padding:'20px 18px',position:'relative',zIndex:1}}>
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:16}}>
+        <span style={{fontWeight:700,fontSize:14,color:'#f1f5f9'}}>Swap</span>
+        <div style={{display:'flex',alignItems:'center',gap:12}}>
+          <div style={{display:'flex',gap:4}}>{['15s','30s','60s'].map(w=><button key={w} onClick={()=>setWin(w)} style={{padding:'3px 9px',borderRadius:6,fontSize:11,fontWeight:600,cursor:'pointer',fontFamily:'Inter',border:win===w?'1px solid rgba(124,58,237,.55)':'1px solid rgba(255,255,255,.07)',background:win===w?'rgba(124,58,237,.18)':'transparent',color:win===w?'#c4b5fd':'#475569',transition:'all .15s'}}>{w}</button>)}</div>
+          <div style={{display:'flex',alignItems:'center',gap:5,background:'rgba(124,58,237,.1)',border:'1px solid rgba(124,58,237,.25)',borderRadius:7,padding:'3px 8px'}}><ILock s={10} c='#a78bfa'/><span style={{fontSize:10.5,fontWeight:600,color:'#a78bfa'}}>Sealed</span></div>
+        </div>
+      </div>
+
+      {/* From box */}
+      {[{label:'You Send',tok:fT,setTok:t=>{setFT(t);calc(fA,t,tT)},val:fA,onCh:hF,ro:false,foc:focF,setFoc:setFocF,extra:<button onClick={()=>hF(fT.bal.replace(',',''))} style={{background:'rgba(124,58,237,.15)',border:'1px solid rgba(124,58,237,.3)',borderRadius:5,padding:'2px 8px',color:'#a78bfa',fontSize:10.5,fontWeight:600,cursor:'pointer',fontFamily:'Inter'}}>MAX</button>},{label:'You Receive (min)',tok:tT,setTok:t=>{setTT(t);calc(fA,fT,t)},val:toA,ro:true,foc:focT,setFoc:setFocT}].map((b,i)=><React.Fragment key={i}>
+        {i===1&&<div style={{display:'flex',justifyContent:'center',position:'relative',zIndex:2,margin:'-2px 0'}}>
+          <button onClick={hSwap} style={{width:34,height:34,borderRadius:'50%',background:'linear-gradient(135deg,#5b21b6,#7c3aed,#0891b2)',border:'3px solid #080B14',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',transition:'transform .38s cubic-bezier(.34,1.56,.64,1)',transform:`rotate(${rot}deg)`,boxShadow:'0 0 14px rgba(124,58,237,.4)'}}>
+            <IArrow/>
+          </button>
+        </div>}
+        <div style={{background:'rgba(6,9,18,.7)',border:`1px solid ${b.foc?'rgba(124,58,237,.55)':'rgba(255,255,255,.06)'}`,borderRadius:13,padding:'13px 14px',marginBottom:i===0?0:12,transition:'border-color .25s'}}>
+          <div style={{fontSize:11,fontWeight:500,color:'#475569',marginBottom:9,letterSpacing:'.04em'}}>{b.label}</div>
+          <input className="ai" value={b.val} onChange={e=>b.onCh&&b.onCh(e.target.value)} readOnly={b.ro} placeholder="0" onFocus={()=>b.setFoc(true)} onBlur={()=>b.setFoc(false)} style={{fontSize:28,fontWeight:700,lineHeight:1,marginBottom:9,opacity:b.val?1:.3}}/>
+          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}}>
+            <TokenSelector token={b.tok} onSelect={b.setTok}/>
+            <div style={{display:'flex',alignItems:'center',gap:8}}>
+              {b.extra}
+              {!b.ro&&<span style={{fontSize:11,color:'#475569',fontFamily:'JetBrains Mono,monospace'}}>Bal: {b.tok.bal}</span>}
+            </div>
+          </div>
+        </div>
+      </React.Fragment>)}
+
+      <div style={{marginTop:12,padding:'12px 13px',background:'rgba(124,58,237,.06)',border:'1px solid rgba(124,58,237,.18)',borderRadius:12}}>
+        <div style={{display:'flex',alignItems:'center',gap:9,marginBottom:8}}>
+          <span style={{fontSize:12.5,color:'#94a3b8',fontWeight:500}}>Min Fill</span>
+          <input className="ai" value={mf} onChange={e=>setMf(e.target.value)} placeholder="0" style={{flex:1,fontSize:15,fontWeight:600,textAlign:'right',background:'rgba(6,9,18,.55)',border:'1px solid rgba(255,255,255,.07)',borderRadius:8,padding:'6px 10px'}}/>
+          <span style={{color:'#94a3b8',fontSize:12,fontWeight:500,flexShrink:0}}>{tT.symbol}</span>
+        </div>
+        <div style={{display:'flex',alignItems:'center',gap:5}}><ILock s={10}/><span style={{fontSize:10.5,color:'#7c3aed'}}>Encrypted — solvers bid blind via Arcium MPC</span></div>
+      </div>
+
+      <div style={{display:'flex',alignItems:'center',gap:7,padding:'8px 11px',background:'rgba(6,182,212,.04)',border:'1px solid rgba(6,182,212,.12)',borderRadius:9,margin:'10px 0 12px'}}>
+        <IShield s={13} c='#38bdf8'/><span style={{fontSize:11,color:'#94a3b8'}}><span style={{color:'#38bdf8',fontWeight:600}}>Arcium MPC</span> · Zero MEV · Private fills</span>
+      </div>
+
+      <button onClick={()=>{if(ready)setPage('auction')}} className="btn-p" style={{width:'100%',padding:'13px',borderRadius:12,fontSize:14,opacity:ready?1:.45,cursor:ready?'pointer':'not-allowed'}}>
+        {connected?'Create Sealed Intent →':'Connect Wallet to Swap'}
+      </button>
+    </div>
+  </div>;
+}
+
+/* ── ANIMATED ARCHITECTURE DIAGRAM ── */
+function ArchDiagram(){
+  const W=960,H=360;
+  // Node definitions
+  const nodes={
+    user:{x:80,y:180,label:'Your Wallet',sub:'Encrypted Intent',c:'#7c3aed',gc:'rgba(124,58,237,.25)'},
+    mpc:{x:440,y:150,label:'Arcium MPC',sub:'Private Compute',c:'#818cf8',gc:'rgba(129,140,248,.22)'},
+    s1:{x:260,y:290,label:'Solver A',sub:'',c:'#06b6d4',gc:'rgba(6,182,212,.18)'},
+    s2:{x:340,y:318,label:'Solver B',sub:'',c:'#06b6d4',gc:'rgba(6,182,212,.18)'},
+    s3:{x:420,y:328,label:'Solver C',sub:'',c:'#06b6d4',gc:'rgba(6,182,212,.18)'},
+    s4:{x:500,y:318,label:'Solver D',sub:'',c:'#06b6d4',gc:'rgba(6,182,212,.18)'},
+    s5:{x:580,y:290,label:'Solver E',sub:'',c:'#06b6d4',gc:'rgba(6,182,212,.18)'},
+    winner:{x:660,y:150,label:'Best Price',sub:'Winner Selected',c:'#10b981',gc:'rgba(16,185,129,.2)'},
+    chain:{x:870,y:180,label:'Solana',sub:'Atomic Swap',c:'#34d399',gc:'rgba(52,211,153,.2)'},
+  };
+  const solvers=['s1','s2','s3','s4','s5'];
+
+  const pathD=(a,b,cx1f=0.5,cy1f=0,cx2f=0.5,cy2f=0)=>{
+    const dx=b.x-a.x,dy=b.y-a.y;
+    return `M${a.x},${a.y} C${a.x+dx*cx1f},${a.y+dy*cy1f} ${a.x+dx*cx2f},${a.y+dy*cy2f} ${b.x},${b.y}`;
+  };
+
+  const Node=({id})=>{
+    const n=nodes[id];
+    const isSolver=solvers.includes(id);
+    const r=isSolver?24:38;
+    return <g>
+      <circle cx={n.x} cy={n.y} r={r+12} fill={n.gc}/>
+      <circle cx={n.x} cy={n.y} r={r} fill="rgba(8,12,22,.9)" stroke={n.c} strokeWidth="1.5" className="dnode"/>
+      {id==='mpc'&&<>
+        <polygon points={`${n.x},${n.y-20} ${n.x+17},${n.y-10} ${n.x+17},${n.y+10} ${n.x},${n.y+20} ${n.x-17},${n.y+10} ${n.x-17},${n.y-10}`} fill="none" stroke={n.c} strokeWidth=".8" strokeOpacity=".4"/>
+        <text x={n.x} y={n.y+5} textAnchor="middle" fill={n.c} fontSize="18">⬡</text>
+      </>}
+      {id==='user'&&<text x={n.x} y={n.y+6} textAnchor="middle" fontSize="20">◈</text>}
+      {id==='winner'&&<text x={n.x} y={n.y+7} textAnchor="middle" fontSize="22">◆</text>}
+      {id==='chain'&&<text x={n.x} y={n.y+7} textAnchor="middle" fontSize="22">◎</text>}
+      {isSolver&&<text x={n.x} y={n.y+5} textAnchor="middle" fill={n.c} fontSize="12" fontFamily="JetBrains Mono">{id[1].toUpperCase()}</text>}
+      {!isSolver&&<>
+        <text x={n.x} y={n.y+r+16} textAnchor="middle" fill="#f1f5f9" fontSize="11.5" fontWeight="700" fontFamily="Inter">{n.label}</text>
+        {n.sub&&<text x={n.x} y={n.y+r+28} textAnchor="middle" fill="#475569" fontSize="9.5" fontFamily="Inter">{n.sub}</text>}
+      </>}
+      {isSolver&&<text x={n.x} y={n.y+r+14} textAnchor="middle" fill="#64748b" fontSize="9" fontFamily="Inter">{n.label}</text>}
+    </g>;
+  };
+
+  // Path from user to MPC
+  const pUserMpc=`M${nodes.user.x+38},${nodes.user.y} C${280},${nodes.user.y} ${320},${nodes.mpc.y} ${nodes.mpc.x-38},${nodes.mpc.y}`;
+  // Paths from each solver to MPC
+  const solverPaths=solvers.map(s=>{
+    const n=nodes[s];
+    return `M${n.x},${n.y-24} C${n.x},${n.y-60} ${nodes.mpc.x},${nodes.mpc.y+60} ${nodes.mpc.x},${nodes.mpc.y+38}`;
+  });
+  // MPC to winner
+  const pMpcWin=`M${nodes.mpc.x+38},${nodes.mpc.y} C${540},${nodes.mpc.y} ${590},${nodes.winner.y} ${nodes.winner.x-38},${nodes.winner.y}`;
+  // Winner to chain
+  const pWinChain=`M${nodes.winner.x+38},${nodes.winner.y} C${760},${nodes.winner.y} ${800},${nodes.chain.y} ${nodes.chain.x-38},${nodes.chain.y}`;
+
+  const Particles=({path,color,count=3,dur='2s',delays})=>
+    Array.from({length:count},(_,i)=><circle key={i} r="4.5" fill={color} opacity=".9">
+      <animateMotion dur={dur} repeatCount="indefinite" begin={delays?`${delays[i]}s`:`${i*(parseFloat(dur)/count)}s`}>
+        <mpath xlinkHref={`#${path}`}/>
+      </animateMotion>
+    </circle>);
+
+  return <div style={{position:'relative',width:'100%',overflowX:'auto',padding:'8px 0'}}>
+    {/* Stage labels */}
+    <div style={{display:'flex',justifyContent:'space-between',maxWidth:W,margin:'0 auto 8px',padding:'0 40px'}}>
+      {[{c:'#7c3aed',l:'Intent Created'},{c:'#818cf8',l:'Sealed Bids Collected'},{c:'#10b981',l:'Winner Computed'},{c:'#34d399',l:'Atomic Settlement'}].map((s,i)=>(
+        <div key={i} style={{display:'flex',alignItems:'center',gap:6}}>
+          <div style={{width:6,height:6,borderRadius:'50%',background:s.c}}/>
+          <span style={{fontSize:10.5,color:'#475569',fontWeight:500,letterSpacing:'.04em'}}>{s.l}</span>
+        </div>
+      ))}
+    </div>
+    <svg width="100%" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet" style={{maxWidth:W,display:'block',margin:'0 auto',overflow:'visible'}}>
+      <defs>
+        <filter id="glow"><feGaussianBlur stdDeviation="3" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        <linearGradient id="pathPurple" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#7c3aed" stopOpacity=".7"/><stop offset="100%" stopColor="#818cf8" stopOpacity=".7"/></linearGradient>
+        <linearGradient id="pathCyan" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#06b6d4" stopOpacity=".5"/><stop offset="100%" stopColor="#818cf8" stopOpacity=".5"/></linearGradient>
+        <linearGradient id="pathGreen" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#10b981" stopOpacity=".7"/><stop offset="100%" stopColor="#34d399" stopOpacity=".7"/></linearGradient>
+        {/* Define paths for animateMotion */}
+        <path id="p-user-mpc" d={pUserMpc}/>
+        {solverPaths.map((d,i)=><path key={i} id={`p-s${i+1}-mpc`} d={d}/>)}
+        <path id="p-mpc-win" d={pMpcWin}/>
+        <path id="p-win-chain" d={pWinChain}/>
+      </defs>
+
+      {/* Background glow areas */}
+      <rect x="0" y="80" width="200" height="200" rx="12" fill="rgba(124,58,237,.03)"/>
+      <rect x="300" y="60" width="320" height="300" rx="12" fill="rgba(129,140,248,.025)"/>
+      <rect x="630" y="80" width="310" height="200" rx="12" fill="rgba(16,185,129,.03)"/>
+
+      {/* Stage dividers */}
+      <line x1="200" y1="40" x2="200" y2={H-20} stroke="rgba(124,58,237,.1)" strokeWidth="1" strokeDasharray="4,4"/>
+      <line x1="640" y1="40" x2="640" y2={H-20} stroke="rgba(16,185,129,.1)" strokeWidth="1" strokeDasharray="4,4"/>
+
+      {/* Static paths */}
+      <path d={pUserMpc} fill="none" stroke="url(#pathPurple)" strokeWidth="1.5" strokeDasharray="5,4" opacity=".6"/>
+      {solverPaths.map((d,i)=><path key={i} d={d} fill="none" stroke="url(#pathCyan)" strokeWidth="1.2" strokeDasharray="4,4" opacity=".5"/>)}
+      <path d={pMpcWin} fill="none" stroke="url(#pathGreen)" strokeWidth="1.5" strokeDasharray="5,4" opacity=".6"/>
+      <path d={pWinChain} fill="none" stroke="url(#pathGreen)" strokeWidth="1.5" strokeDasharray="5,4" opacity=".6"/>
+
+      {/* Animated particles */}
+      <g filter="url(#glow)">
+        <Particles path="p-user-mpc" color="#a78bfa" count={3} dur="2.2s"/>
+        {solvers.map((s,i)=><Particles key={s} path={`p-s${i+1}-mpc`} color="#22d3ee" count={2} dur={`${2.4+i*0.15}s`} delays={[i*0.35, i*0.35+1.2]}/>)}
+        <Particles path="p-mpc-win" color="#34d399" count={3} dur="1.8s"/>
+        <Particles path="p-win-chain" color="#34d399" count={3} dur="1.6s"/>
+      </g>
+
+      {/* "SEALED" labels on solver paths */}
+      <text x="305" y="265" fill="#0e7490" fontSize="8.5" fontFamily="JetBrains Mono" opacity=".7">🔒 sealed bid</text>
+
+      {/* Nodes */}
+      <Node id="user"/><Node id="mpc"/>
+      {solvers.map(s=><Node key={s} id={s}/>)}
+      <Node id="winner"/><Node id="chain"/>
+
+      {/* Encrypted label on user→mpc path */}
+      <text x="250" y="148" fill="#7c3aed" fontSize="9.5" fontFamily="JetBrains Mono" opacity=".8">encrypted</text>
+    </svg>
+  </div>;
+}
+
+/* ── PAIN POINTS SECTION ── */
+function PainPoints(){
+  const rows=[
+    {problem:'Public mempool exposes large orders before execution',fix:'Intent is encrypted end-to-end — invisible until settled'},
+    {problem:'MEV bots sandwich your swap, adding invisible tax',fix:'Sealed-bid auction — no bot can see or front-run your order'},
+    {problem:'AMM price impact moves market against you on big trades',fix:'Solvers compete for the best fill — you keep the difference'},
+    {problem:'CEX custody means trusting a third party with your keys',fix:'Full self-custody, on-chain settlement via Solana programs'},
+  ];
+  return <section style={{padding:'80px 28px',position:'relative'}}>
+    <div style={{maxWidth:1000,margin:'0 auto'}}>
+      <div style={{textAlign:'center',marginBottom:48}}>
+        <div style={{fontSize:11,fontWeight:600,color:'#475569',letterSpacing:'.12em',textTransform:'uppercase',marginBottom:12}}>Why traders switch</div>
+        <h2 style={{fontSize:34,fontWeight:800,letterSpacing:'-.04em',color:'#f1f5f9',marginBottom:12}}>Every large swap you've made<br/><span className="gt">has cost you more than you think</span></h2>
+        <p style={{color:'#64748b',fontSize:15,maxWidth:520,margin:'0 auto'}}>High-volume traders lose an average of 0.3–1.2% per large trade to MEV, price impact, and sandwich attacks. parleySwap eliminates all of it.</p>
+      </div>
+
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4}}>
+        {/* Header row */}
+        <div style={{padding:'14px 20px',background:'rgba(239,68,68,.06)',border:'1px solid rgba(239,68,68,.15)',borderRadius:'12px 12px 0 0',display:'flex',alignItems:'center',gap:8}}>
+          <div style={{width:8,height:8,borderRadius:'50%',background:'#ef4444'}}/>
+          <span style={{fontSize:12,fontWeight:700,color:'#fca5a5',letterSpacing:'.06em',textTransform:'uppercase'}}>Traditional AMM / CEX</span>
+        </div>
+        <div style={{padding:'14px 20px',background:'rgba(16,185,129,.06)',border:'1px solid rgba(16,185,129,.15)',borderRadius:'12px 12px 0 0',display:'flex',alignItems:'center',gap:8}}>
+          <div style={{width:8,height:8,borderRadius:'50%',background:'#10b981'}}/>
+          <span style={{fontSize:12,fontWeight:700,color:'#6ee7b7',letterSpacing:'.06em',textTransform:'uppercase'}}>parleySwap</span>
+        </div>
+
+        {/* Rows */}
+        {rows.map((r,i)=><React.Fragment key={i}>
+          <div style={{padding:'16px 20px',background:'rgba(239,68,68,.04)',border:'1px solid rgba(239,68,68,.12)',borderTop:'none',display:'flex',alignItems:'flex-start',gap:10,borderRadius:i===rows.length-1?'0 0 0 12px':'0'}}>
+            <div style={{width:18,height:18,borderRadius:'50%',background:'rgba(239,68,68,.15)',border:'1px solid rgba(239,68,68,.3)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,marginTop:1}}>
+              <svg width="8" height="8" viewBox="0 0 8 8" fill="none"><path d="M2 2l4 4M6 2L2 6" stroke="#ef4444" strokeWidth="1.5" strokeLinecap="round"/></svg>
+            </div>
+            <span style={{fontSize:13.5,color:'#94a3b8',lineHeight:1.5}}>{r.problem}</span>
+          </div>
+          <div style={{padding:'16px 20px',background:'rgba(16,185,129,.04)',border:'1px solid rgba(16,185,129,.12)',borderTop:'none',display:'flex',alignItems:'flex-start',gap:10,borderRadius:i===rows.length-1?'0 0 12px 0':'0'}}>
+            <div style={{width:18,height:18,borderRadius:'50%',background:'rgba(16,185,129,.15)',border:'1px solid rgba(16,185,129,.3)',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,marginTop:1}}>
+              <svg width="8" height="8" viewBox="0 0 8 8" fill="none"><path d="M1.5 4l2 2 3-3" stroke="#10b981" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            </div>
+            <span style={{fontSize:13.5,color:'#d1fae5',lineHeight:1.5}}>{r.fix}</span>
+          </div>
+        </React.Fragment>)}
+      </div>
+    </div>
+  </section>;
+}
+
+/* ── HOW IT WORKS (minimal) ── */
+function HowItWorks(){
+  const steps=[
+    {n:'01',title:'Seal Your Swap',desc:'Set your sell amount and minimum fill. It\'s encrypted before leaving your browser. No one sees your limit — not even us.'},
+    {n:'02',title:'Solvers Compete Blind',desc:'Professional solvers bid during your window. Every bid is sealed. No solver can see what others are offering. Pure competition.'},
+    {n:'03',title:'MPC Picks the Winner',desc:'Arcium MPC evaluates all bids privately. Best price above your minimum wins. Atomic on-chain swap. Zero MEV.'},
+  ];
+  return <section style={{padding:'40px 28px 100px',background:'rgba(6,9,18,.6)',borderTop:'1px solid rgba(255,255,255,.04)'}}>
+    <div style={{maxWidth:960,margin:'0 auto'}}>
+      <div style={{textAlign:'center',marginBottom:40}}>
+        <div style={{fontSize:11,fontWeight:600,color:'#475569',letterSpacing:'.12em',textTransform:'uppercase',marginBottom:12}}>Protocol</div>
+        <h2 style={{fontSize:28,fontWeight:800,letterSpacing:'-.04em',color:'#f1f5f9'}}>How it works</h2>
+      </div>
+      <div style={{display:'flex',gap:1}}>
+        {steps.map((s,i)=><div key={i} className="fu" style={{flex:1,borderRadius:i===0?'16px 0 0 16px':i===2?'0 16px 16px 0':'0',padding:'26px 24px',animationDelay:`${i*.1}s`,border:'1px solid rgba(255,255,255,.06)',background:'rgba(10,14,26,.8)',position:'relative',overflow:'hidden',borderRight:i<2?'none':undefined}}>
+          <div style={{position:'absolute',top:0,left:0,right:0,height:2,background:i===0?'linear-gradient(90deg,rgba(124,58,237,.6),transparent)':i===1?'linear-gradient(90deg,transparent,rgba(129,140,248,.5),transparent)':'linear-gradient(90deg,transparent,rgba(6,182,212,.5))'}}/>
+          <div style={{fontFamily:'JetBrains Mono,monospace',fontSize:11,color:'#1e293b',fontWeight:600,marginBottom:12,letterSpacing:'.06em'}}>{s.n}</div>
+          <h3 style={{fontSize:15.5,fontWeight:700,color:'#f1f5f9',marginBottom:9,letterSpacing:'-.02em'}}>{s.title}</h3>
+          <p style={{fontSize:13,color:'#64748b',lineHeight:1.7}}>{s.desc}</p>
+        </div>)}
+      </div>
+    </div>
+  </section>;
+}
+
+/* ── HOME PAGE ── */
+function HomePage({setPage,connected,setConnected}){
+  // Stat counter hook
+  function useCount(target,dur=1600,delay=0){
+    const [v,setV]=useState(0);
+    useEffect(()=>{
+      const t0=setTimeout(()=>{
+        const s=performance.now();
+        const frame=now=>{
+          const p=Math.min((now-s)/dur,1);
+          const e=1-Math.pow(1-p,3);
+          setV(Math.floor(e*target));
+          if(p<1)requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      },delay);
+      return()=>clearTimeout(t0);
+    },[]);
+    return v;
+  }
+  const v1=useCount(4200,1600,400),v2=useCount(1284,1600,560),v3=useCount(47,1200,720),v4=useCount(0,800,900);
+
+  return <div>
+    {/* ── HERO ── */}
+    <div style={{position:'relative',overflow:'hidden',padding:'70px 28px 80px',borderBottom:'1px solid rgba(255,255,255,.04)'}}>
+      <div className="grid-bg" style={{position:'absolute',inset:0,opacity:1}}/>
+      <div className="orb ob1"/><div className="orb ob2"/><div className="orb ob3"/>
+      <div style={{position:'absolute',inset:0,background:'radial-gradient(ellipse 80% 60% at 60% 40%,transparent 20%,rgba(8,11,20,.7) 100%)',pointerEvents:'none'}}/>
+
+      <div style={{maxWidth:1160,margin:'0 auto',position:'relative',zIndex:2}}>
+        <div style={{display:'flex',gap:60,alignItems:'center',flexWrap:'wrap',justifyContent:'center'}}>
+
+          {/* LEFT: Copy */}
+          <div style={{flex:'1 1 480px',maxWidth:560}}>
+            <div className="fu" style={{animationDelay:'.05s',display:'inline-flex',alignItems:'center',gap:7,background:'rgba(124,58,237,.1)',border:'1px solid rgba(124,58,237,.28)',borderRadius:20,padding:'6px 14px',marginBottom:24}}>
+              <IShield s={11} c='#a78bfa'/>
+              <span style={{fontSize:11,color:'#a78bfa',fontWeight:600,letterSpacing:'.03em'}}>Dark Pool DEX · Powered by Arcium MPC</span>
+            </div>
+
+            <h1 className="fu" style={{animationDelay:'.1s',fontSize:58,fontWeight:900,letterSpacing:'-.055em',lineHeight:.94,marginBottom:22}}>
+              <span style={{color:'#f1f5f9'}}>Your large trade</span><br/>
+              <span style={{color:'#f1f5f9'}}>deserves better than</span><br/>
+              <span className="gt">a public pool.</span>
+            </h1>
+
+            <p className="fu" style={{animationDelay:'.18s',fontSize:15.5,color:'#64748b',lineHeight:1.7,maxWidth:480,marginBottom:16}}>
+              High-volume swaps on public AMMs expose you to MEV, front-running, and price impact. parleySwap encrypts your intent and runs a sealed-bid auction among solvers.
+            </p>
+            <p className="fu" style={{animationDelay:'.22s',fontSize:15.5,color:'#94a3b8',lineHeight:1.65,maxWidth:480,marginBottom:32}}>
+              <span style={{color:'#c4b5fd',fontWeight:600}}>CEX-quality execution.</span> Full self-custody. Zero information leakage.
+            </p>
+
+            <div className="fu" style={{animationDelay:'.28s',display:'flex',gap:10,flexWrap:'wrap',marginBottom:40}}>
+              <button onClick={()=>setPage('swap')} className="btn-p" style={{padding:'13px 28px',borderRadius:13,fontSize:14.5}}>Start Swapping →</button>
+              <button onClick={()=>setPage('how')} className="btn-o" style={{padding:'13px 22px',borderRadius:13,fontSize:14}}>See How It Works</button>
+            </div>
+
+            {/* Trust badges */}
+            <div className="fu" style={{animationDelay:'.34s',display:'flex',gap:14,flexWrap:'wrap'}}>
+              {['Self-custody','Zero MEV','Sealed Bids','Atomic Settlement'].map(b=>(
+                <div key={b} style={{display:'flex',alignItems:'center',gap:5}}>
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6l2.5 2.5 5.5-5" stroke="#10b981" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                  <span style={{fontSize:12,color:'#64748b',fontWeight:500}}>{b}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* RIGHT: Swap card */}
+          <div className="fu" style={{animationDelay:'.2s',flex:'0 0 auto',width:'100%',maxWidth:420}}>
+            <SwapCardHero connected={connected} setPage={setPage}/>
+          </div>
+        </div>
+
+        {/* Stats strip */}
+        <div className="fu glass" style={{animationDelay:'.4s',marginTop:56,borderRadius:16,padding:'18px 8px',display:'flex',justifyContent:'center',gap:0,flexWrap:'wrap'}}>
+          {[{v:`$${(v1/1000).toFixed(1)}M`,l:'24h Volume'},{v:v2.toLocaleString(),l:'Intents Settled'},{v:v3,l:'Active Solvers'},{v:`${v4}%`,l:'MEV Extracted'}].map((s,i,a)=>(
+            <React.Fragment key={i}>
+              <div style={{textAlign:'center',padding:'0 28px'}}>
+                <div style={{fontSize:24,fontWeight:800,letterSpacing:'-.03em',color:'#f1f5f9',fontFamily:'JetBrains Mono,monospace'}} className="canim">{s.v}</div>
+                <div style={{fontSize:11.5,color:'#475569',marginTop:3,fontWeight:500}}>{s.l}</div>
+              </div>
+              {i<a.length-1&&<div style={{width:1,background:'rgba(255,255,255,.06)',alignSelf:'center',height:30}}/>}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+    </div>
+
+    {/* ── PAIN POINTS ── */}
+    <PainPoints/>
+
+    <div style={{height:1}} className="sec-div"/>
+
+    {/* ── ARCHITECTURE DIAGRAM ── */}
+    <section style={{padding:'80px 28px 80px'}}>
+      <div style={{maxWidth:1040,margin:'0 auto'}}>
+        <div style={{textAlign:'center',marginBottom:40}}>
+          <div style={{fontSize:11,fontWeight:600,color:'#475569',letterSpacing:'.12em',textTransform:'uppercase',marginBottom:12}}>Architecture</div>
+          <h2 style={{fontSize:30,fontWeight:800,letterSpacing:'-.04em',color:'#f1f5f9',marginBottom:10}}>How a sealed-bid swap flows</h2>
+          <p style={{color:'#64748b',fontSize:14,maxWidth:500,margin:'0 auto'}}>Every piece of information is encrypted or cryptographically sealed at each stage. No single party can learn anything they shouldn't.</p>
+        </div>
+        <div className="glass-d" style={{borderRadius:20,padding:'28px 20px 20px',border:'1px solid rgba(255,255,255,.06)'}}>
+          <ArchDiagram/>
+        </div>
+        {/* Legend */}
+        <div style={{display:'flex',justifyContent:'center',gap:28,marginTop:16,flexWrap:'wrap'}}>
+          {[{c:'#a78bfa',l:'Encrypted intent flow'},{c:'#22d3ee',l:'Sealed solver bids'},{c:'#34d399',l:'Settlement & payout'}].map(l=>(
+            <div key={l.l} style={{display:'flex',alignItems:'center',gap:7}}>
+              <div style={{width:24,height:2,background:l.c,borderRadius:1}}/>
+              <span style={{fontSize:11.5,color:'#64748b'}}>{l.l}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+
+    <div style={{height:1}} className="sec-div"/>
+
+    {/* ── HOW IT WORKS ── */}
+    <HowItWorks/>
+  </div>;
+}
+
+/* ── STANDALONE SWAP PAGE ── */
+function SwapPageFull({connected,setPage}){
+  const [fT,setFT]=useState(TOKENS[0]);
+  const [tT,setTT]=useState(TOKENS[1]);
+  const [fA,setFA]=useState('');
+  const [toA,setToA]=useState('');
+  const [mf,setMf]=useState('');
+  const [win,setWin]=useState('30s');
+  const [rot,setRot]=useState(0);
+  const [focF,setFocF]=useState(false);
+  const [focT,setFocT]=useState(false);
+
+  const calc=(v,ft,tt)=>{if(!v||isNaN(v)){setToA('');return;}setToA(((parseFloat(v)*ft.price)/tt.price).toFixed(4))};
+  const hF=v=>{setFA(v);calc(v,fT,tT)};
+  const hSwap=()=>{setFT(tT);setTT(fT);setFA(toA);calc(toA,tT,fT);setRot(r=>r+180)};
+  const ready=fA&&toA&&mf;
+
+  const [items,setItems]=useState(FEED_INIT);
+  const [newIdx,setNewIdx]=useState(null);
+  useEffect(()=>{
+    const addrs=['5pTy...8fGh','2mVx...4kBn','Qr7j...9wLs','8cNd...3hPq'];
+    const pairs=[['SOL','USDC'],['USDC','SOL'],['JTO','USDC'],['SOL','WIF']];
+    const t=setInterval(()=>{
+      const [s,b]=pairs[Math.floor(Math.random()*pairs.length)];
+      const a=(Math.random()*500+10).toFixed(s==='SOL'?2:0);
+      setItems(p=>[{addr:addrs[Math.floor(Math.random()*addrs.length)],sell:`${a} ${s}`,buy:b,ago:'now'},...p.slice(0,6)]);
+      setNewIdx(0);setTimeout(()=>setNewIdx(null),500);
+    },3000);
+    return()=>clearInterval(t);
+  },[]);
+
+  return <div className="dot-grid" style={{minHeight:'calc(100vh - 58px)',padding:'44px 28px 70px'}}>
+    <div style={{maxWidth:1160,margin:'0 auto',display:'flex',gap:28,justifyContent:'center',alignItems:'flex-start',flexWrap:'wrap'}}>
+      <div className="card-glow" style={{maxWidth:456,width:'100%',borderRadius:22,position:'relative'}}>
+        <div style={{position:'absolute',inset:-50,background:'radial-gradient(circle at 50% 40%,rgba(124,58,237,.14) 0%,transparent 60%)',pointerEvents:'none',zIndex:0,borderRadius:40}}/>
+        <div className="glass-d" style={{borderRadius:22,padding:'22px 20px',position:'relative',zIndex:1}}>
+          <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:18}}>
+            <span style={{fontWeight:700,fontSize:15,color:'#f1f5f9'}}>Swap</span>
+            <div style={{display:'flex',alignItems:'center',gap:12}}>
+              <div style={{display:'flex',gap:5}}>{['15s','30s','60s'].map(w=><button key={w} onClick={()=>setWin(w)} style={{padding:'4px 10px',borderRadius:7,fontSize:11.5,fontWeight:600,cursor:'pointer',fontFamily:'Inter',border:win===w?'1px solid rgba(124,58,237,.55)':'1px solid rgba(255,255,255,.06)',background:win===w?'rgba(124,58,237,.18)':'transparent',color:win===w?'#c4b5fd':'#475569',transition:'all .15s'}}>{w}</button>)}</div>
+              <div style={{display:'flex',alignItems:'center',gap:5,background:'rgba(124,58,237,.1)',border:'1px solid rgba(124,58,237,.25)',borderRadius:8,padding:'4px 9px'}}><ILock s={11} c='#a78bfa'/><span style={{fontSize:11,fontWeight:600,color:'#a78bfa'}}>Sealed</span></div>
+            </div>
+          </div>
+          {[{label:'You Send',tok:fT,setTok:t=>{setFT(t);calc(fA,t,tT)},val:fA,onCh:hF,ro:false,foc:focF,setFoc:setFocF},{label:'You Receive (min)',tok:tT,setTok:t=>{setTT(t);calc(fA,fT,t)},val:toA,ro:true,foc:focT,setFoc:setFocT}].map((b,i)=><React.Fragment key={i}>
+            {i===1&&<div style={{display:'flex',justifyContent:'center',position:'relative',zIndex:2,margin:'-2px 0'}}>
+              <button onClick={hSwap} style={{width:36,height:36,borderRadius:'50%',background:'linear-gradient(135deg,#5b21b6,#7c3aed,#0891b2)',border:'3px solid #080B14',cursor:'pointer',display:'flex',alignItems:'center',justifyContent:'center',transition:'transform .38s cubic-bezier(.34,1.56,.64,1)',transform:`rotate(${rot}deg)`,boxShadow:'0 0 16px rgba(124,58,237,.4)'}}>
+                <IArrow/>
+              </button>
+            </div>}
+            <div style={{background:'rgba(6,9,18,.7)',border:`1px solid ${b.foc?'rgba(124,58,237,.55)':'rgba(255,255,255,.06)'}`,borderRadius:14,padding:'14px 16px',marginBottom:i===0?0:14,transition:'border-color .25s'}}>
+              <div style={{fontSize:11.5,fontWeight:500,color:'#475569',marginBottom:10,letterSpacing:'.04em'}}>{b.label}</div>
+              <input className="ai" value={b.val} onChange={e=>b.onCh&&b.onCh(e.target.value)} readOnly={b.ro} placeholder="0" onFocus={()=>b.setFoc(true)} onBlur={()=>b.setFoc(false)} style={{fontSize:32,fontWeight:700,lineHeight:1,marginBottom:10,opacity:b.val?1:.3}}/>
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8}}>
+                <TokenSelector token={b.tok} onSelect={b.setTok}/>
+                {!b.ro&&<div style={{display:'flex',alignItems:'center',gap:8}}>
+                  <button onClick={()=>hF(b.tok.bal.replace(',',''))} style={{background:'rgba(124,58,237,.15)',border:'1px solid rgba(124,58,237,.3)',borderRadius:6,padding:'3px 9px',color:'#a78bfa',fontSize:11,fontWeight:600,cursor:'pointer',fontFamily:'Inter'}}>MAX</button>
+                  <span style={{fontSize:11.5,color:'#475569',fontFamily:'JetBrains Mono,monospace'}}>Bal: {b.tok.bal}</span>
+                </div>}
+              </div>
+            </div>
+          </React.Fragment>)}
+          <div style={{marginTop:14,padding:'13px 15px',background:'rgba(124,58,237,.06)',border:'1px solid rgba(124,58,237,.18)',borderRadius:13}}>
+            <div style={{fontSize:10.5,fontWeight:600,color:'#475569',letterSpacing:'.08em',textTransform:'uppercase',marginBottom:10}}>Sealed Bid Settings</div>
+            <div style={{display:'flex',alignItems:'center',gap:10}}>
+              <span style={{fontSize:13,color:'#94a3b8',fontWeight:500}}>Min Fill</span>
+              <input className="ai" value={mf} onChange={e=>setMf(e.target.value)} placeholder="0" style={{flex:1,fontSize:17,fontWeight:600,textAlign:'right',background:'rgba(6,9,18,.55)',border:'1px solid rgba(255,255,255,.07)',borderRadius:9,padding:'8px 12px'}}/>
+              <span style={{color:'#94a3b8',fontSize:13,fontWeight:500}}>{tT.symbol}</span>
+            </div>
+            <div style={{display:'flex',alignItems:'center',gap:6,marginTop:9}}><ILock s={11}/><span style={{fontSize:11,color:'#7c3aed'}}>Encrypted via Arcium MPC — solvers bid blind</span></div>
+          </div>
+          <div style={{display:'flex',alignItems:'center',gap:8,padding:'9px 12px',background:'rgba(6,182,212,.04)',border:'1px solid rgba(6,182,212,.12)',borderRadius:10,margin:'12px 0 14px'}}>
+            <IShield s={15} c='#38bdf8'/><span style={{fontSize:11.5,color:'#94a3b8'}}>Protected by <span style={{color:'#38bdf8',fontWeight:600}}>Arcium MPC</span> · Zero MEV · Private fills</span>
+          </div>
+          <button onClick={()=>{if(ready)setPage('auction')}} className="btn-p" style={{width:'100%',padding:'14px',borderRadius:13,fontSize:14.5,opacity:ready?1:.45,cursor:ready?'pointer':'not-allowed'}}>
+            {connected?'Create Sealed Intent →':'Connect Wallet to Swap'}
+          </button>
+        </div>
+      </div>
+      {/* Live feed */}
+      <div className="glass" style={{borderRadius:20,padding:18,width:'100%',maxWidth:290}}>
+        <div style={{display:'flex',alignItems:'center',gap:7,marginBottom:14}}>
+          <div style={{width:7,height:7,borderRadius:'50%',background:'#10B981'}} className="pdot"/>
+          <span style={{fontWeight:700,fontSize:12.5,color:'#f1f5f9'}}>Live Activity</span>
+        </div>
+        {items.map((it,i)=><div key={i} className={i===newIdx?'bslide':''} style={{display:'flex',alignItems:'center',gap:9,padding:'9px 0',borderBottom:'1px solid rgba(255,255,255,.04)',opacity:Math.max(.35,1-i*.1)}}>
+          <div style={{width:28,height:28,borderRadius:'50%',background:`hsl(${it.addr.charCodeAt(0)*13%360},45%,16%)`,border:'1px solid rgba(255,255,255,.07)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:9,color:'#94a3b8',flexShrink:0,fontFamily:'JetBrains Mono,monospace'}}>{it.addr.slice(0,2)}</div>
+          <div style={{flex:1,minWidth:0}}><div style={{fontSize:11.5,color:'#f1f5f9',fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{it.sell} → {it.buy}</div><div style={{fontSize:10,color:'#475569',fontFamily:'JetBrains Mono,monospace'}}>{it.addr}</div></div>
+          <span style={{fontSize:10,color:'#475569'}}>{it.ago}</span>
+        </div>)}
+      </div>
+    </div>
+  </div>;
+}
+
+/* ── AUCTION PAGE ── */
+function AuctionPage(){
+  const [tl,setTl]=useState(30);
+  const [bids,setBids]=useState([{addr:'7xKp...3mNq',ts:28},{addr:'9vRt...8bLw',ts:22},{addr:'3hFm...2cXp',ts:15}]);
+  const [status,setStatus]=useState('open');
+  const [particles,setParticles]=useState([]);
+  const [nb,setNb]=useState(false);
+  useEffect(()=>{
+    if(status!=='open')return;
+    const t=setInterval(()=>{setTl(p=>{if(p<=1){setStatus('closed');return 0;}if(p%8===0){const a=['5pTy...8fGh','Qr7j...9wLs','6aKm...1eTu'];setBids(b=>[{addr:a[Math.floor(Math.random()*3)],ts:p-1},...b]);setNb(true);setTimeout(()=>setNb(false),500);}return p-1;});},1000);
+    return()=>clearInterval(t);
+  },[status]);
+  useEffect(()=>{
+    if(status==='closed')setTimeout(()=>setStatus('computing'),1600);
+    if(status==='computing'){setTimeout(()=>{setStatus('winner');const ps=Array.from({length:28},(_,i)=>({id:i,x:Math.random()*400-200,y:Math.random()*200+40,c:['#f59e0b','#a855f7','#06b6d4','#10b981','#e879f9'][i%5],sz:Math.random()*8+4,dl:Math.random()*.5}));setParticles(ps);setTimeout(()=>setParticles([]),2200);},3800);}
+  },[status]);
+  const steps=[{id:'open',l:'Open'},{id:'closed',l:'Bidding Closed'},{id:'computing',l:'MPC Computing'},{id:'winner',l:'Winner!'}];
+  const cur=steps.findIndex(s=>s.id===status);
+  const R=52,circ=2*Math.PI*R,col=tl<=5?'#ef4444':tl<=10?'#f59e0b':'#06b6d4';
+  return <div className="dot-grid" style={{minHeight:'calc(100vh - 58px)',padding:'44px 28px 70px'}}>
+    <div style={{maxWidth:600,margin:'0 auto'}}>
+      <div style={{marginBottom:22}}><div style={{fontSize:11,color:'#475569',fontFamily:'JetBrains Mono,monospace',marginBottom:5}}>INTENT #INT-006</div><h2 style={{fontSize:22,fontWeight:800,color:'#f1f5f9',letterSpacing:'-.03em'}}>2.5 SOL → USDC</h2><div style={{color:'#64748b',fontSize:13,marginTop:2}}>Min fill: <span style={{color:'#f1f5f9',fontFamily:'JetBrains Mono,monospace',fontSize:12}}>🔒 encrypted</span></div></div>
+      <div className={`glass-d card-glow ${status==='winner'?'gold-aura':''}`} style={{borderRadius:22,padding:'28px 24px',position:'relative',overflow:'hidden'}}>
+        {status==='computing'&&<div style={{position:'absolute',inset:-2,pointerEvents:'none',zIndex:0}}><svg style={{position:'absolute',inset:-2,width:'calc(100% + 4px)',height:'calc(100% + 4px)'}} viewBox="0 0 100 100" preserveAspectRatio="none"><defs><linearGradient id="mpg2" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stopColor="#7c3aed"/><stop offset="100%" stopColor="#06b6d4"/></linearGradient></defs><rect x="2" y="2" width="96" height="96" rx="18" fill="none" stroke="url(#mpg2)" strokeWidth="2" strokeDasharray="35 260" className="mpc-s"/></svg></div>}
+        {particles.map(p=><div key={p.id} className="cp" style={{position:'absolute',left:`calc(50% + ${p.x}px)`,top:'50%',width:p.sz,height:p.sz,borderRadius:p.id%3?'50%':'2px',background:p.c,animationDelay:`${p.dl}s`,pointerEvents:'none',zIndex:10}}/>)}
+        <div style={{position:'relative',zIndex:1}}>
+          <div style={{display:'flex',alignItems:'center',marginBottom:28}}>
+            {steps.map((s,i)=><React.Fragment key={s.id}>
+              <div style={{display:'flex',flexDirection:'column',alignItems:'center',gap:5}}>
+                <div style={{width:26,height:26,borderRadius:'50%',border:`2px solid ${i<=cur?'rgba(124,58,237,.7)':'rgba(26,34,53,.8)'}`,background:i<=cur?'rgba(124,58,237,.22)':'transparent',display:'flex',alignItems:'center',justifyContent:'center',transition:'all .4s'}}>
+                  {i===cur&&status==='computing'?<div className="spin" style={{width:12,height:12,borderRadius:'50%',border:'2px solid transparent',borderTopColor:'#a855f7'}}/>:<div style={{width:8,height:8,borderRadius:'50%',background:i<=cur?'#a855f7':'rgba(26,34,53,.9)',transition:'all .4s'}}/>}
+                </div>
+                <span style={{fontSize:9.5,color:i===cur?'#f1f5f9':'#475569',fontWeight:i===cur?600:400,whiteSpace:'nowrap'}}>{s.l}</span>
+              </div>
+              {i<steps.length-1&&<div style={{flex:1,height:2,background:i<cur?'linear-gradient(90deg,#7c3aed,#a855f7)':'rgba(26,34,53,.8)',marginBottom:16,borderRadius:1,transition:'background .5s'}}/>}
+            </React.Fragment>)}
+          </div>
+          {status==='winner'
+            ?<div className="fi" style={{textAlign:'center',padding:'16px 0'}}>
+              <div style={{fontSize:44,marginBottom:8}}>🏆</div>
+              <div style={{fontSize:24,fontWeight:800,letterSpacing:'-.03em',marginBottom:4}} className="gt-warm">Solver Won!</div>
+              <div style={{color:'#94a3b8',fontSize:13,marginBottom:6}}>Best sealed bid received</div>
+              <div style={{fontSize:30,fontWeight:700,fontFamily:'JetBrains Mono,monospace',color:'#f1f5f9',marginBottom:3}}>402.8 USDC</div>
+              <div style={{color:'#10b981',fontSize:12,marginBottom:22}}>+2.8 USDC above your minimum</div>
+              <button className="btn-p" style={{padding:'13px 40px',borderRadius:12,fontSize:14}}>Execute Swap →</button>
+            </div>
+            :<div style={{display:'flex',flexDirection:'column',alignItems:'center',gap:20}}>
+              <svg width="140" height="140" viewBox="0 0 120 120"><circle cx="60" cy="60" r={R} fill="none" stroke="rgba(26,34,53,.8)" strokeWidth="6"/><circle cx="60" cy="60" r={R} fill="none" stroke={col} strokeWidth="6" strokeLinecap="round" strokeDasharray={circ} strokeDashoffset={circ*(1-tl/30)} transform="rotate(-90 60 60)" style={{transition:'stroke-dashoffset 1s linear,stroke .5s'}}/><text x="60" y="56" textAnchor="middle" fill={col} fontSize="22" fontWeight="700" fontFamily="JetBrains Mono,monospace">{tl}</text><text x="60" y="70" textAnchor="middle" fill="#475569" fontSize="10" fontFamily="Inter,sans-serif">seconds</text></svg>
+              <div style={{textAlign:'center',width:'100%'}}>
+                <div style={{display:'flex',alignItems:'center',justifyContent:'center',gap:7,marginBottom:14}}>
+                  <div style={{width:7,height:7,borderRadius:'50%',background:status==='computing'?'#a855f7':'#10b981'}} className={status==='open'?'pdot':''}/>
+                  <span style={{fontSize:13.5,fontWeight:600,color:status==='computing'?'#a855f7':'#f1f5f9'}}>{status==='open'?`${bids.length} solver${bids.length!==1?'s':''} bid`:status==='closed'?'Bidding closed':'Computing winner via MPC...'}</span>
+                </div>
+                <div style={{display:'flex',flexDirection:'column',gap:5,maxHeight:190,overflowY:'auto'}}>
+                  {bids.map((b,i)=><div key={i} className={i===0&&nb?'bslide':''} style={{display:'flex',alignItems:'center',gap:9,padding:'9px 13px',background:'rgba(6,9,18,.5)',border:'1px solid rgba(255,255,255,.05)',borderRadius:10}}>
+                    <div style={{width:24,height:24,borderRadius:'50%',background:`hsl(${b.addr.charCodeAt(0)*17%360},35%,16%)`,border:'1px solid rgba(255,255,255,.06)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:9,color:'#64748b',fontFamily:'JetBrains Mono,monospace',flexShrink:0}}>{b.addr.slice(0,2)}</div>
+                    <span style={{fontFamily:'JetBrains Mono,monospace',fontSize:11.5,color:'#64748b',flex:1}}>{b.addr}</span>
+                    <div style={{display:'flex',alignItems:'center',gap:4}}><ILock s={10}/><span style={{fontSize:12,fontWeight:600,color:'#334155',fontFamily:'JetBrains Mono,monospace'}}>??? USDC</span></div>
+                  </div>)}
+                </div>
+              </div>
+            </div>}
+        </div>
+      </div>
+      <div style={{marginTop:18,padding:'13px 15px',background:'rgba(6,182,212,.05)',border:'1px solid rgba(6,182,212,.13)',borderRadius:12,display:'flex',alignItems:'center',gap:10}}>
+        <IShield s={15} c='#38bdf8'/>
+        <div><div style={{fontSize:11.5,fontWeight:600,color:'#38bdf8'}}>Arcium MPC Active</div><div style={{fontSize:11,color:'#475569'}}>All bids remain encrypted until winner is computed.</div></div>
+      </div>
+    </div>
+  </div>;
+}
+
+/* ── MY INTENTS PAGE ── */
+function MyIntentsPage(){
+  const [filter,setFilter]=useState('all');
+  const filtered=filter==='all'?MOCK_INTENTS:MOCK_INTENTS.filter(i=>i.status===filter);
+  const Badge=({s})=>{
+    const m={open:{c:'#22d3ee',bg:'rgba(6,182,212,.1)',b:'rgba(6,182,212,.25)',l:'Open',dot:true},computing:{c:'#a855f7',bg:'rgba(124,58,237,.1)',b:'rgba(124,58,237,.25)',l:'Computing',dot:true},settled:{c:'#10b981',bg:'rgba(16,185,129,.1)',b:'rgba(16,185,129,.25)',l:'Settled'},executed:{c:'#34d399',bg:'rgba(16,185,129,.07)',b:'rgba(16,185,129,.18)',l:'Executed'},failed:{c:'#f87171',bg:'rgba(239,68,68,.09)',b:'rgba(239,68,68,.22)',l:'Failed'}}[s]||{};
+    return <span style={{display:'inline-flex',alignItems:'center',gap:5,padding:'3px 10px',borderRadius:20,background:m.bg,border:`1px solid ${m.b}`,fontSize:11,fontWeight:600,color:m.c,whiteSpace:'nowrap'}}>
+      {m.dot&&<div style={{width:5,height:5,borderRadius:'50%',background:m.c}} className={s==='computing'?'pdot':''}/>}{m.l}
+    </span>;
+  };
+  return <div className="dot-grid" style={{minHeight:'calc(100vh - 58px)',padding:'44px 28px 70px'}}>
+    <div style={{maxWidth:900,margin:'0 auto'}}>
+      <div style={{marginBottom:26}}><h2 style={{fontSize:24,fontWeight:800,letterSpacing:'-.04em',color:'#f1f5f9',marginBottom:3}}>My Intents</h2><p style={{color:'#64748b',fontSize:13.5}}>Track your sealed-bid swap history</p></div>
+      <div style={{display:'flex',gap:5,marginBottom:18,flexWrap:'wrap'}}>
+        {['all','open','computing','settled','executed','failed'].map(t=><button key={t} onClick={()=>setFilter(t)} style={{padding:'5px 13px',borderRadius:8,fontSize:11.5,fontWeight:600,cursor:'pointer',fontFamily:'Inter',border:filter===t?'1px solid rgba(124,58,237,.5)':'1px solid rgba(255,255,255,.06)',background:filter===t?'rgba(124,58,237,.14)':'rgba(10,14,26,.7)',color:filter===t?'#c4b5fd':'#475569',transition:'all .15s',textTransform:'capitalize'}}>{t}</button>)}
+      </div>
+      <div className="glass-d" style={{borderRadius:18,overflow:'hidden'}}>
+        <table style={{width:'100%',borderCollapse:'collapse'}}>
+          <thead><tr style={{borderBottom:'1px solid rgba(255,255,255,.05)'}}>
+            {['Intent ID','Sell','Buy','Min Fill','Status','Time','Fill'].map(h=><th key={h} style={{padding:'12px 16px',textAlign:'left',fontSize:10.5,fontWeight:600,color:'#475569',letterSpacing:'.07em',textTransform:'uppercase'}}>{h}</th>)}
+          </tr></thead>
+          <tbody>{filtered.map(i=><tr key={i.id} className="trow" style={{borderBottom:'1px solid rgba(255,255,255,.03)',transition:'background .15s'}}>
+            <td style={{padding:'13px 16px',fontFamily:'JetBrains Mono,monospace',fontSize:12,color:'#a78bfa'}}>{i.id}</td>
+            <td style={{padding:'13px 16px',fontFamily:'JetBrains Mono,monospace',fontSize:12.5,color:'#f1f5f9'}}>{i.sell}</td>
+            <td style={{padding:'13px 16px',fontFamily:'JetBrains Mono,monospace',fontSize:12.5,color:'#94a3b8'}}>{i.buy}</td>
+            <td style={{padding:'13px 16px',fontSize:12}}><span style={{display:'flex',alignItems:'center',gap:4,color:i.status==='open'||i.status==='computing'?'#334155':'#94a3b8'}}><ILock s={10}/>{i.status==='open'||i.status==='computing'?'encrypted':i.minFill}</span></td>
+            <td style={{padding:'13px 16px'}}><Badge s={i.status}/></td>
+            <td style={{padding:'13px 16px',fontSize:12,color:'#64748b',fontFamily:'JetBrains Mono,monospace'}}>{i.time}</td>
+            <td style={{padding:'13px 16px',fontFamily:'JetBrains Mono,monospace',fontSize:12.5,color:i.fill&&i.fill!=='—'?'#10b981':'#334155'}}>{i.fill||'—'}</td>
+          </tr>)}</tbody>
+        </table>
+        {filtered.length===0&&<div style={{padding:48,textAlign:'center',color:'#475569',fontSize:13}}>No intents found.</div>}
+      </div>
+    </div>
+  </div>;
+}
+
+/* ── TWEAKS ── */
+function TweaksPanel({visible,tweaks,onUpdate}){
+  if(!visible)return null;
+  return <div className="fi glass-d" style={{position:'fixed',bottom:24,right:24,width:230,borderRadius:14,padding:16,zIndex:9999,border:'1px solid rgba(124,58,237,.35)',boxShadow:'0 20px 40px rgba(0,0,0,.6)'}}>
+    <div style={{fontSize:12.5,fontWeight:700,color:'#f1f5f9',marginBottom:14}}>Tweaks</div>
+    <div style={{display:'flex',flexDirection:'column',gap:13}}>
+      <div><div style={{fontSize:10.5,color:'#475569',marginBottom:5}}>Primary Color</div>
+        <div style={{display:'flex',gap:6}}>{['#7C3AED','#2563EB','#059669','#DC2626'].map(c=><div key={c} onClick={()=>onUpdate({...tweaks,primaryColor:c})} style={{width:22,height:22,borderRadius:6,background:c,cursor:'pointer',border:tweaks.primaryColor===c?'2px solid #f1f5f9':'2px solid transparent',transition:'border .15s'}}/>)}</div></div>
+      <div><div style={{fontSize:10.5,color:'#475569',marginBottom:5}}>Accent Color</div>
+        <div style={{display:'flex',gap:6}}>{['#06B6D4','#F59E0B','#10B981','#EC4899'].map(c=><div key={c} onClick={()=>onUpdate({...tweaks,accentColor:c})} style={{width:22,height:22,borderRadius:6,background:c,cursor:'pointer',border:tweaks.accentColor===c?'2px solid #f1f5f9':'2px solid transparent',transition:'border .15s'}}/>)}</div></div>
+      <div><div style={{fontSize:10.5,color:'#475569',marginBottom:5}}>Glow</div>
+        <button onClick={()=>onUpdate({...tweaks,showGlow:!tweaks.showGlow})} style={{padding:'4px 12px',borderRadius:7,border:`1px solid ${tweaks.showGlow?'rgba(124,58,237,.5)':'rgba(255,255,255,.07)'}`,background:tweaks.showGlow?'rgba(124,58,237,.14)':'transparent',color:tweaks.showGlow?'#c4b5fd':'#475569',fontSize:11.5,fontWeight:600,cursor:'pointer',fontFamily:'Inter'}}>{tweaks.showGlow?'On':'Off'}</button></div>
+    </div>
+  </div>;
+}
+
+/* ── APP ── */
+function App(){
+  const [page,setPage]=useState('home');
+  const [connected,setConnected]=useState(false);
+  const [tweaks,setTweaks]=useState(TWEAKS_DEFAULTS);
+  const [tweaksVisible,setTweaksVisible]=useState(false);
+
+  useEffect(()=>{
+    const fn=e=>{if(e.data?.type==='__activate_edit_mode')setTweaksVisible(true);if(e.data?.type==='__deactivate_edit_mode')setTweaksVisible(false);};
+    window.addEventListener('message',fn);
+    window.parent.postMessage({type:'__edit_mode_available'},'*');
+    return()=>window.removeEventListener('message',fn);
+  },[]);
+
+  const handleTweaks=next=>{setTweaks(next);if(next.primaryColor)document.documentElement.style.setProperty('--primary',next.primaryColor);window.parent.postMessage({type:'__edit_mode_set_keys',edits:next},'*');};
+
+  const pages={home:<HomePage setPage={setPage} connected={connected} setConnected={setConnected}/>,swap:<SwapPageFull connected={connected} setPage={setPage}/>,intents:<MyIntentsPage/>,auction:<AuctionPage/>};
+
+  return <>
+    <Nav page={page} setPage={setPage} connected={connected} setConnected={setConnected}/>
+    <div key={page} className="fi" style={{animationDuration:'.3s'}}>{pages[page]||pages.home}</div>
+    <TweaksPanel visible={tweaksVisible} tweaks={tweaks} onUpdate={handleTweaks}/>
+  </>;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>

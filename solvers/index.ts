@@ -101,12 +101,19 @@ async function tick(
 
       const compOffset = new BN(randomBytes(8));
 
+      // signPdaAccount: derived from our program (IDL omits `program` field, Anchor 0.32 can't auto-resolve)
+      const [signPdaAccount] = PublicKey.findProgramAddressSync(
+        [Buffer.from("ArciumSignerAccount")],
+        program.programId
+      );
+
       try {
         await program.methods
           .determineWinner(compOffset)
           .accountsPartial({
             caller:             keeper.publicKey,
             intent:             intentPDA,
+            signPdaAccount,
             computationAccount: getComputationAccAddress(arciumEnv.arciumClusterOffset, compOffset),
             clusterAccount,
             mxeAccount:         getMXEAccAddress(program.programId),
@@ -116,7 +123,7 @@ async function tick(
               program.programId,
               Buffer.from(getCompDefAccOffset("determine_winner")).readUInt32LE()
             ),
-          })
+          } as any)
           .remainingAccounts(bidPDAs.map(pubkey => ({ pubkey, isWritable: false, isSigner: false })))
           .signers([keeper])
           .rpc({ skipPreflight: true, commitment: "confirmed" });
