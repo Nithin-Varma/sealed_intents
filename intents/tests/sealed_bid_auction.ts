@@ -312,7 +312,7 @@ describe("SealedIntents", () => {
       const createSig = await program.methods
         .createIntent(
           new anchor.BN(AMOUNT_IN),
-          new anchor.BN(30),                                        // 30-second window
+          new anchor.BN(30),
           Array.from(userPubKey),
           new anchor.BN(deserializeLE(minFillNonce).toString()),
           Array.from(encMinFill)
