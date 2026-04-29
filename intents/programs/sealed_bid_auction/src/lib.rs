@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 use anchor_spl::associated_token::AssociatedToken;
-use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount, Transfer};
 use arcium_anchor::prelude::*;
 use arcium_client::idl::arcium::types::{CircuitSource, OffChainCircuitSource};
 use arcium_client::idl::arcium::types::CallbackAccount;
@@ -51,6 +51,7 @@ pub mod sealed_bid_auction {
     // Creates a funded intent vault and stores the user's encrypted minimum fill.
     pub fn create_intent(
         ctx: Context<CreateIntent>,
+        nonce: u64,             // Random u64 from client — makes intent PDA unique per swap
         amount_in: u64,
         duration: i64,
         user_pubkey: [u8; 32],  // X25519 ephemeral pubkey for min_fill ECDH
@@ -62,6 +63,7 @@ pub mod sealed_bid_auction {
 
         let intent = &mut ctx.accounts.intent;
         intent.bump = ctx.bumps.intent;
+        intent.nonce = nonce;
         intent.user = ctx.accounts.user.key();
         intent.token_in_mint = ctx.accounts.token_in_mint.key();
         intent.token_out_mint = ctx.accounts.token_out_mint.key();
@@ -327,6 +329,7 @@ pub mod sealed_bid_auction {
         let amount_in = intent.amount_in;
         let user_key = intent.user;
         let bump = intent.bump;
+        let nonce_bytes = intent.nonce.to_le_bytes();
 
         // Solver pays fill_amount token_out → user.
         token::transfer(
@@ -342,7 +345,7 @@ pub mod sealed_bid_auction {
         )?;
 
         // Vault releases amount_in token_in → solver. Intent PDA signs via stored bump.
-        let seeds: &[&[u8]] = &[b"intent", user_key.as_ref(), &[bump]];
+        let seeds: &[&[u8]] = &[b"intent", user_key.as_ref(), &nonce_bytes, &[bump]];
         let signer = &[seeds];
         token::transfer(
             CpiContext::new_with_signer(
@@ -366,6 +369,17 @@ pub mod sealed_bid_auction {
             amount_in,
             fill_amount,
         });
+
+        // Close the (now empty) vault — rent goes to winner.
+        token::close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            CloseAccount {
+                account:     ctx.accounts.vault.to_account_info(),
+                destination: ctx.accounts.winner.to_account_info(),
+                authority:   ctx.accounts.intent.to_account_info(),
+            },
+            &[&[b"intent", user_key.as_ref(), &nonce_bytes, &[bump]]],
+        ))?;
 
         Ok(())
     }
@@ -408,6 +422,20 @@ pub mod sealed_bid_auction {
             amount_in,
         });
 
+        // Close the (now empty) vault — rent goes to caller.
+        let user_key = ctx.accounts.intent.user;
+        let bump = ctx.accounts.intent.bump;
+        let nonce_bytes = ctx.accounts.intent.nonce.to_le_bytes();
+        token::close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            CloseAccount {
+                account:     ctx.accounts.vault.to_account_info(),
+                destination: ctx.accounts.caller.to_account_info(),
+                authority:   ctx.accounts.intent.to_account_info(),
+            },
+            &[&[b"intent", user_key.as_ref(), &nonce_bytes, &[bump]]],
+        ))?;
+
         Ok(())
     }
 }
@@ -433,6 +461,7 @@ pub struct IntentAccount {
     pub token_out_mint: Pubkey,
     pub execution_deadline: i64,
     pub vault_bump: u8,
+    pub nonce: u64,
 }
 
 #[account]
@@ -458,6 +487,7 @@ pub struct SolverBidMarker {
 // ── Instruction account contexts ──────────────────────────────────────────────
 
 #[derive(Accounts)]
+#[instruction(nonce: u64)]  // exposes nonce to the seeds constraint below
 pub struct CreateIntent<'info> {
     #[account(mut)]
     pub user: Signer<'info>,
@@ -467,7 +497,7 @@ pub struct CreateIntent<'info> {
         init,
         payer = user,
         space = 8 + IntentAccount::INIT_SPACE,
-        seeds = [b"intent", user.key().as_ref()],
+        seeds = [b"intent", user.key().as_ref(), &nonce.to_le_bytes()],
         bump,
     )]
     pub intent: Account<'info, IntentAccount>,
@@ -589,9 +619,11 @@ pub struct ExecuteSwap<'info> {
         mut,
         has_one = user @ ErrorCode::Unauthorized,
         constraint = intent.status == IntentStatus::Settled @ ErrorCode::NotSettled,
+        close = user,  // reclaims rent → user after execution; deletes PDA so a new intent can be created
     )]
     pub intent: Account<'info, IntentAccount>,
     /// CHECK: validated via has_one on intent.
+    #[account(mut)]
     pub user: UncheckedAccount<'info>,
     #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
     pub token_in_mint: Account<'info, Mint>,
@@ -622,9 +654,11 @@ pub struct ExecuteSwap<'info> {
         associated_token::authority = winner,
     )]
     pub winner_token_out: Account<'info, TokenAccount>,
+    // Solver must pre-create this ATA before calling execute_swap (via getOrCreateAssociatedTokenAccount).
+    // Removed init_if_needed to avoid BPF stack overflow — combined with the other complex
+    // account constraints, init_if_needed's generated validation code exceeded the 4KB frame limit.
     #[account(
-        init_if_needed,
-        payer = winner,
+        mut,
         associated_token::mint = token_out_mint,
         associated_token::authority = user,
     )]
@@ -640,7 +674,7 @@ pub struct RefundUser<'info> {
     pub caller: Signer<'info>, // anyone — keeper pays, tokens always return to intent.user
     /// CHECK: validated via has_one on intent.
     pub user: UncheckedAccount<'info>,
-    #[account(mut, has_one = user @ ErrorCode::Unauthorized)]
+    #[account(mut, has_one = user @ ErrorCode::Unauthorized, close = caller)]
     pub intent: Account<'info, IntentAccount>,
     #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
     pub token_in_mint: Account<'info, Mint>,

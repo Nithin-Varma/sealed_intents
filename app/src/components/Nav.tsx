@@ -2,13 +2,11 @@
 
 import { useState, useEffect } from "react";
 import Logo from "./Logo";
-import { ILock } from "./Icons";
+import WalletButton from "./WalletButton";
 
 interface NavProps {
   page: string;
   setPage: (p: string) => void;
-  connected: boolean;
-  setConnected: (fn: (c: boolean) => boolean) => void;
 }
 
 function NavLink({
@@ -57,7 +55,7 @@ function NavLink({
   );
 }
 
-export default function Nav({ page, setPage, connected, setConnected }: NavProps) {
+export default function Nav({ page, setPage }: NavProps) {
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -107,42 +105,7 @@ export default function Nav({ page, setPage, connected, setConnected }: NavProps
           ))}
         </div>
 
-        <button
-          onClick={() => setConnected((c) => !c)}
-          style={{
-            borderRadius: 10,
-            padding: "7px 15px",
-            color: "#f1f5f9",
-            cursor: "pointer",
-            fontSize: 13,
-            fontWeight: 600,
-            display: "flex",
-            alignItems: "center",
-            gap: 7,
-            fontFamily: "Inter, sans-serif",
-            transition: "all .2s",
-            background: connected ? "rgba(124,58,237,.14)" : "transparent",
-            border: `1px solid rgba(124,58,237,${connected ? ".45" : ".5"})`,
-          }}
-        >
-          {connected ? (
-            <>
-              <div
-                style={{ width: 7, height: 7, borderRadius: "50%", background: "#10B981" }}
-                className="pdot"
-              />
-              <span style={{ fontFamily: "JetBrains Mono, monospace", fontSize: 11.5 }}>
-                7xKp...3mNq
-              </span>
-              <span style={{ color: "#94a3b8", fontSize: 11 }}>12.45 SOL</span>
-            </>
-          ) : (
-            <>
-              <ILock s={13} c="#a78bfa" />
-              Connect Wallet
-            </>
-          )}
-        </button>
+        <WalletButton />
       </div>
     </nav>
   );

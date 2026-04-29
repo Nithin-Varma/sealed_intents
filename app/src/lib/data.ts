@@ -25,13 +25,15 @@ export interface FeedItem {
   ago: string;
 }
 
+// Must stay in sync with DEVNET_TOKENS in lib/tokens.ts
+// symbol keys are used to link display info ↔ on-chain mint addresses
 export const TOKENS: Token[] = [
-  { symbol: "SOL",  name: "Solana",       color: "#9945FF", bg: "#1a0d33", bal: "12.45",     price: 158.4 },
-  { symbol: "USDC", name: "USD Coin",     color: "#2775CA", bg: "#0a1a2e", bal: "1,240.00",  price: 1 },
-  { symbol: "BONK", name: "Bonk",         color: "#F7931A", bg: "#2a1800", bal: "4,200,000", price: 0.000024 },
-  { symbol: "JTO",  name: "Jito",         color: "#30D5C8", bg: "#001a1a", bal: "88.2",      price: 3.2 },
-  { symbol: "WIF",  name: "dogwifhat",    color: "#E55B20", bg: "#2a0f00", bal: "320.5",     price: 2.1 },
-  { symbol: "PYTH", name: "Pyth Network", color: "#E6DAFE", bg: "#1a1530", bal: "500.0",     price: 0.42 },
+  { symbol: "SOL",     name: "Wrapped SOL (Devnet)",  color: "#9945FF", bg: "#1a0d33", bal: "0.00", price: 158.4 },
+  { symbol: "tUSDC-A", name: "Test USDC Token A",     color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
+  { symbol: "tUSDC-B", name: "Test USDC Token B",     color: "#22c55e", bg: "#0a1f0f", bal: "0.00", price: 1 },
+  // Add real devnet USDC/USDT here when you have the addresses:
+  // { symbol: "USDC", name: "USD Coin (Devnet)",  color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
+  // { symbol: "USDT", name: "Tether USD (Devnet)", color: "#26A17B", bg: "#0a1a14", bal: "0.00", price: 1 },
 ];
 
 export const MOCK_INTENTS: Intent[] = [

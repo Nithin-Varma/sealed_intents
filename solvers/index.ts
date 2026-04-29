@@ -3,7 +3,7 @@
 
 import * as anchor from "@coral-xyz/anchor";
 import { Program, BN } from "@coral-xyz/anchor";
-import { PublicKey } from "@solana/web3.js";
+import { PublicKey, SendTransactionError } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   getArciumEnv,
@@ -27,8 +27,24 @@ function log(...args: unknown[]) {
   console.log(new Date().toISOString(), "[keeper]", ...args);
 }
 
+/**
+ * Extracts the real error from a SendTransactionError.
+ * Anchor 0.32 + @solana/web3.js ≥1.95 version mismatch causes
+ * "Unknown action 'undefined'" to mask the real on-chain failure.
+ */
+async function unwrapTxError(e: any, connection?: any): Promise<string> {
+  if (e instanceof SendTransactionError) {
+    let logs: string[] | undefined;
+    try { logs = e.logs ?? (connection ? await e.getLogs(connection) : undefined); } catch { }
+    if (logs && logs.length > 0) return `Transaction failed.\nLogs:\n${logs.join("\n")}`;
+    return `SendTransactionError: ${(e as any).transactionMessage ?? e.message}`;
+  }
+  return e?.message ?? String(e);
+}
+
 async function main() {
-  const walletPath = process.env.KEEPER_WALLET ?? `${os.homedir()}/.config/solana/id.json`;
+  // FIX #1: read keypair from ANCHOR_WALLET — no separate KEEPER_WALLET needed
+  const walletPath = process.env.ANCHOR_WALLET ?? `${os.homedir()}/.config/solana/id.json`;
   const keeper = anchor.web3.Keypair.fromSecretKey(
     new Uint8Array(JSON.parse(fs.readFileSync(walletPath).toString()))
   );
@@ -37,7 +53,7 @@ async function main() {
   const provider = anchor.getProvider() as anchor.AnchorProvider;
   const program  = anchor.workspace.SealedBidAuction as Program<SealedBidAuction>;
 
-  const arciumEnv     = getArciumEnv();
+  const arciumEnv      = getArciumEnv();
   const clusterAccount = getClusterAccAddress(arciumEnv.arciumClusterOffset);
 
   log("Started. Pubkey:", keeper.publicKey.toBase58());
@@ -45,7 +61,15 @@ async function main() {
   // tracks in-flight MPC computations so we don't double-trigger
   const inFlight = new Set<string>();
 
-  while (true) {
+  // graceful shutdown
+  let running = true;
+  process.on("SIGINT", () => {
+    log("Shutting down...");
+    running = false;
+    setTimeout(() => process.exit(0), 1000);
+  });
+
+  while (running) {
     try {
       await tick(program, provider, arciumEnv, clusterAccount, keeper, inFlight);
     } catch (err) {
@@ -66,27 +90,45 @@ async function tick(
   const intents = await program.account.intentAccount.all();
   const now = Math.floor(Date.now() / 1000);
 
+  // FIX: log how many intents found so you can confirm keeper is scanning
+  const open        = intents.filter(i => "open"          in i.account.status).length;
+  const closed      = intents.filter(i => "biddingClosed" in i.account.status).length;
+  const determining = intents.filter(i => "determining"   in i.account.status).length;
+  log(`scanning ${intents.length} intents — open:${open} closed:${closed} determining:${determining}`);
+
   for (const { publicKey: intentPDA, account: intent } of intents) {
     const key = intentPDA.toBase58();
 
-    // close bidding once end_time has passed
+    // ── close bidding once end_time has passed ────────────────────────────────
     if ("open" in intent.status && now >= intent.endTime.toNumber()) {
       log(`[${key.slice(0, 8)}] closing bidding (${intent.bidCount} bids)...`);
       try {
         await program.methods
           .closeBidding()
           .accountsPartial({ intent: intentPDA })
-          .rpc({ skipPreflight: true, commitment: "confirmed" });
+          .rpc({ commitment: "confirmed", preflightCommitment: "processed" });
         log(`[${key.slice(0, 8)}] ✓ bidding closed`);
       } catch (e: any) {
-        if (!e.message?.includes("IntentNotOpen")) throw e;
+        const msg = await unwrapTxError(e, provider.connection);
+        if (!msg.includes("IntentNotOpen")) {
+          log(`[${key.slice(0, 8)}] close_bidding failed:\n${msg}`);
+        }
       }
       continue;
     }
 
-    // trigger MPC once bidding is closed
+    // ── trigger MPC once bidding is closed ────────────────────────────────────
     if ("biddingClosed" in intent.status) {
-      if (inFlight.has(key)) continue;
+      if (inFlight.has(key)) {
+        log(`[${key.slice(0, 8)}] MPC already in-flight, waiting...`);
+        continue;
+      }
+
+      // FIX: skip if zero bids — program handles this but saves a tx fee
+      if (intent.bidCount === 0) {
+        log(`[${key.slice(0, 8)}] no bids — skipping MPC, will refund`);
+        // force to failed: call determine_winner which instantly sets Failed for 0 bids
+      }
 
       log(`[${key.slice(0, 8)}] queuing MPC (${intent.bidCount} bids)...`);
 
@@ -100,8 +142,6 @@ async function tick(
       }
 
       const compOffset = new BN(randomBytes(8));
-
-      // signPdaAccount: derived from our program (IDL omits `program` field, Anchor 0.32 can't auto-resolve)
       const [signPdaAccount] = PublicKey.findProgramAddressSync(
         [Buffer.from("ArciumSignerAccount")],
         program.programId
@@ -126,23 +166,26 @@ async function tick(
           } as any)
           .remainingAccounts(bidPDAs.map(pubkey => ({ pubkey, isWritable: false, isSigner: false })))
           .signers([keeper])
-          .rpc({ skipPreflight: true, commitment: "confirmed" });
+          .rpc({ commitment: "confirmed", preflightCommitment: "processed" });
 
         inFlight.add(key);
         log(`[${key.slice(0, 8)}] MPC queued, awaiting callback...`);
 
-        // remove from in-flight once Arcium confirms the callback
         awaitComputationFinalization(provider, compOffset, program.programId, "confirmed")
           .then(() => { inFlight.delete(key); log(`[${key.slice(0, 8)}] MPC finalized ✓`); })
           .catch((err) => { inFlight.delete(key); log(`[${key.slice(0, 8)}] MPC error:`, err); });
+
       } catch (e: any) {
-        // another keeper already triggered it — fine
-        if (!e.message?.includes("BiddingNotClosed") && !e.message?.includes("AlreadyDetermining")) throw e;
+        // another keeper or solver already triggered it — fine
+        const msg = await unwrapTxError(e, provider.connection);
+        if (!msg.includes("BiddingNotClosed") && !msg.includes("AlreadyDetermining")) {
+          log(`[${key.slice(0, 8)}] determine_winner failed:\n${msg}`);
+        }
       }
       continue;
     }
 
-    // refund if failed or winner missed the execution deadline
+    // ── refund if failed or winner missed execution deadline ──────────────────
     const shouldRefund =
       "failed" in intent.status ||
       ("settled" in intent.status && now > intent.executionDeadline.toNumber());
@@ -154,7 +197,7 @@ async function tick(
       );
       const userTokenIn = getAssociatedTokenAddressSync(intent.tokenInMint, intent.user);
 
-      log(`[${key.slice(0, 8)}] refunding ${intent.amountIn} tokens → user...`);
+      log(`[${key.slice(0, 8)}] refunding ${intent.amountIn} tokens → user ${intent.user.toBase58().slice(0, 8)}...`);
       try {
         await program.methods
           .refundUser()
@@ -169,10 +212,13 @@ async function tick(
             associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
           })
           .signers([keeper])
-          .rpc({ skipPreflight: true, commitment: "confirmed" });
+          .rpc({ commitment: "confirmed", preflightCommitment: "processed" });
         log(`[${key.slice(0, 8)}] ✓ refunded`);
       } catch (e: any) {
-        if (!e.message?.includes("NotRefundable") && !e.message?.includes("VaultAlreadyDrained")) throw e;
+        const msg = await unwrapTxError(e, provider.connection);
+        if (!msg.includes("NotRefundable") && !msg.includes("VaultAlreadyDrained")) {
+          log(`[${key.slice(0, 8)}] refund_user failed:\n${msg}`);
+        }
       }
     }
   }
