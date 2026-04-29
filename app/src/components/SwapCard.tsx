@@ -104,12 +104,12 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
 
       setTimeout(() => { setTxState("idle"); setPage("intents"); }, 1800);
     } catch (e: any) {
-      console.error("createIntent:", e);
       // "already been processed" = tx landed but confirmation RPC timed out — treat as success
       if (e?.message?.includes("already been processed")) {
         setTxState("done");
         setTimeout(() => { setTxState("idle"); setPage("intents"); }, 1800);
       } else {
+        console.error("createIntent:", e);
         setErrMsg(e?.message ?? "Unknown error");
         setTxState("error");
         setTimeout(() => setTxState("idle"), 3000);

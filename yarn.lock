@@ -22,6 +22,16 @@
     "@noble/hashes" "^1.7.1"
     "@solana/web3.js" "^1.95.4"
 
+"@arcium-hq/client@0.9.7":
+  version "0.9.7"
+  resolved "https://registry.yarnpkg.com/@arcium-hq/client/-/client-0.9.7.tgz#4faa05820ebbc9a1190322b7fefe30fce8a76085"
+  integrity sha512-jrZGhYagK+mI6Q8FpZvDhRNADpIEde1zHbHKBj3oyjyuUHDYqvoucZUqIdM5Zg6+fHRYOH3igRbqsOfVBUbdyg==
+  dependencies:
+    "@coral-xyz/anchor" "0.32.1"
+    "@noble/curves" "^1.9.5"
+    "@noble/hashes" "^1.7.1"
+    "@solana/web3.js" "^1.95.4"
+
 "@babel/code-frame@^7.0.0", "@babel/code-frame@^7.28.6", "@babel/code-frame@^7.29.0":
   version "7.29.0"
   resolved "https://registry.yarnpkg.com/@babel/code-frame/-/code-frame-7.29.0.tgz#7cd7a59f15b3cc0dcd803038f7792712a7d0b15c"

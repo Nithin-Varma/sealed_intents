@@ -86,7 +86,10 @@ async function unwrapTxError(e: any, connection?: Connection): Promise<string> {
     // Cast to any to access the private transactionMessage field
     return `SendTransactionError: ${(e as any).transactionMessage ?? e.message}`;
   }
-  return e?.message ?? String(e);
+  if (e instanceof Error) return e.message;
+  // Plain object — e.g. Helius 429 returned as { code, message } not an Error instance
+  if (typeof e === "object" && e !== null) return e.message ?? e.msg ?? JSON.stringify(e);
+  return String(e);
 }
 
 // splits a 32-byte pubkey into two little-endian u128s for Arcium encryption
@@ -300,8 +303,18 @@ async function main() {
       } catch (e: any) {
         inFlight.delete(intentKey);
         const msg = await unwrapTxError(e, provider.connection);
-        if (!msg.includes("BiddingNotClosed") && !msg.includes("AlreadyDetermining")) {
+        // Suppress expected race-loss errors:
+        // - AlreadyDetermining: another solver queued MPC first (normal)
+        // - BiddingNotClosed: called too early (timing edge case)
+        // - Unknown action 'undefined': Anchor/web3.js mismatch masking AlreadyDetermining
+        const isRaceLoss =
+          msg.includes("BiddingNotClosed") ||
+          msg.includes("AlreadyDetermining") ||
+          msg.includes("Unknown action 'undefined'");
+        if (!isRaceLoss) {
           log(`[${intentKey.slice(0, 8)}] determine_winner failed:\n${msg}`);
+        } else {
+          log(`[${intentKey.slice(0, 8)}] determine_winner race lost (another solver was faster)`);
         }
       }
     });
