@@ -425,7 +425,6 @@
         },
         {
           "name": "user",
-          "writable": true,
           "relations": [
             "intent"
           ]

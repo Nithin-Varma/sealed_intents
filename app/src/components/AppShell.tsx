@@ -1,39 +1,49 @@
 "use client";
 
-import { useState } from "react";
+import { useRouter, usePathname } from "next/navigation";
 import { useWallet } from "@solana/wallet-adapter-react";
 import Nav from "./Nav";
 import HomePage from "./pages/HomePage";
 import SwapPage from "./pages/SwapPage";
 import MyIntentsPage from "./pages/MyIntentsPage";
-import AuctionPage from "./pages/AuctionPage";
+// AuctionPage hidden from nav until we have a rate-limit-safe RPC
+// import AuctionPage from "./pages/AuctionPage";
 
-type Page = "home" | "swap" | "intents" | "auction";
+const PATH_TO_PAGE: Record<string, string> = {
+  "/":            "home",
+  "/swap":        "swap",
+  "/my-intents":  "intents",
+};
+
+const PAGE_TO_PATH: Record<string, string> = {
+  home:    "/",
+  swap:    "/swap",
+  intents: "/my-intents",
+};
 
 export default function AppShell() {
-  const [page, setPage] = useState<Page>("home");
-  const { connected }   = useWallet();
+  const router    = useRouter();
+  const pathname  = usePathname();
+  const { connected } = useWallet();
 
-  const setPageSafe = (p: string) => setPage(p as Page);
+  const page = PATH_TO_PAGE[pathname] ?? "home";
+
+  const setPage = (p: string) => {
+    const path = PAGE_TO_PATH[p] ?? "/";
+    router.push(path);
+  };
 
   const renderPage = () => {
     switch (page) {
-      case "home":
-        return <HomePage setPage={setPageSafe} connected={connected} />;
-      case "swap":
-        return <SwapPage connected={connected} setPage={setPageSafe} />;
-      case "intents":
-        return <MyIntentsPage />;
-      case "auction":
-        return <AuctionPage />;
-      default:
-        return <HomePage setPage={setPageSafe} connected={connected} />;
+      case "swap":    return <SwapPage connected={connected} setPage={setPage} />;
+      case "intents": return <MyIntentsPage />;
+      default:        return <HomePage setPage={setPage} connected={connected} />;
     }
   };
 
   return (
     <>
-      <Nav page={page} setPage={setPageSafe} />
+      <Nav page={page} setPage={setPage} />
       <div key={page} className="fi" style={{ animationDuration: ".3s", paddingTop: 58 }}>
         {renderPage()}
       </div>

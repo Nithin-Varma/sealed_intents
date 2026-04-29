@@ -57,7 +57,8 @@ const SOLVER_FILL_RATE_PCT: number = (() => {
 })();
 
 // if no event received in this many ms, reconnect listeners
-const SILENCE_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+const SILENCE_TIMEOUT_MS = 60 * 1000; // 1 minute — detect dead WebSocket faster
+const POLL_INTERVAL_MS   = 20 * 1000; // 20s — fallback poll for missed events
 
 function log(...args: unknown[]) {
   console.log(new Date().toISOString(), "[solver]", ...args);
@@ -360,24 +361,34 @@ async function main() {
 
   registerListeners();
 
-  // FIX #6: watchdog — if no events for SILENCE_TIMEOUT_MS, re-register listeners
+  // Watchdog — detect dead WebSocket faster (1 min instead of 3 min)
   const watchdog = setInterval(() => {
     const silentFor = Date.now() - lastEventTime;
     if (silentFor > SILENCE_TIMEOUT_MS) {
       log(`No events for ${Math.round(silentFor / 1000)}s — reconnecting listeners...`);
-      lastEventTime = Date.now(); // reset so we don't loop immediately
+      lastEventTime = Date.now();
       registerListeners();
-      // also re-backfill in case we missed intents during the outage
       backfillOpenIntents(program, solver, mxePublicKey, myBids).catch(e =>
         log("backfill after reconnect failed:", e)
       );
     }
-  }, 30_000);
+  }, 15_000);
+
+  // Independent polling loop — safety net so missed events don't mean missed intents.
+  // WebSocket is the fast path (sub-second), polling is the fallback (20s worst case).
+  // This guarantees the solver catches intents even if the WebSocket silently drops
+  // between the 1-minute watchdog checks.
+  const poller = setInterval(() => {
+    backfillOpenIntents(program, solver, mxePublicKey, myBids).catch(e =>
+      log("poll backfill failed:", e)
+    );
+  }, POLL_INTERVAL_MS);
 
   // graceful shutdown
   process.on("SIGINT", async () => {
     log("Shutting down...");
     clearInterval(watchdog);
+    clearInterval(poller);
     for (const id of listenerIds) {
       await program.removeEventListener(id).catch(() => {});
     }
@@ -441,7 +452,12 @@ async function submitBid(
       errMsg.includes("already in use") ||
       errMsg.includes("already been processed") ||
       errMsg.includes("custom program error: 0x0") ||
-      // Fallback: if Anchor/web3.js mismatch still produces this, treat as index conflict
+      // ConstraintSeeds (0x7d6 = 2006): bid PDA derived with stale bid_count
+      // — another solver submitted between our fetch and our tx landing
+      errMsg.includes("ConstraintSeeds") ||
+      errMsg.includes("0x7d6") ||
+      errMsg.includes("2006") ||
+      // Fallback: Anchor/web3.js mismatch masking any of the above
       errMsg.includes("Unknown action 'undefined'");
     if (isIndexConflict) {
       log(`submitBid: index ${bidIndex} conflict (attempt ${attempt + 1}), retrying...`);

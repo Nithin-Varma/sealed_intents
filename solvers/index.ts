@@ -216,7 +216,14 @@ async function tick(
         log(`[${key.slice(0, 8)}] ✓ refunded`);
       } catch (e: any) {
         const msg = await unwrapTxError(e, provider.connection);
-        if (!msg.includes("NotRefundable") && !msg.includes("VaultAlreadyDrained")) {
+        if (
+          !msg.includes("NotRefundable") &&
+          !msg.includes("VaultAlreadyDrained") &&
+          // Pre-nonce intents: on-chain data is 8 bytes shorter than current struct.
+          // Program can't deserialize them — permanently stuck, nothing we can do.
+          !msg.includes("AccountDidNotDeserialize") &&
+          !msg.includes("3003")
+        ) {
           log(`[${key.slice(0, 8)}] refund_user failed:\n${msg}`);
         }
       }
