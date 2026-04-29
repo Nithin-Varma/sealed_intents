@@ -398,8 +398,10 @@ pub mod sealed_bid_auction {
         let amount_in = intent.amount_in;
         let user_key = intent.user;
         let bump = intent.bump;
+        let nonce_bytes = intent.nonce.to_le_bytes();
 
-        let seeds: &[&[u8]] = &[b"intent", user_key.as_ref(), &[bump]];
+        // Must include nonce — intent PDA is now derived with [b"intent", user, nonce, bump]
+        let seeds: &[&[u8]] = &[b"intent", user_key.as_ref(), &nonce_bytes, &[bump]];
         let signer = &[seeds];
         token::transfer(
             CpiContext::new_with_signer(
@@ -423,9 +425,6 @@ pub mod sealed_bid_auction {
         });
 
         // Close the (now empty) vault — rent goes to caller.
-        let user_key = ctx.accounts.intent.user;
-        let bump = ctx.accounts.intent.bump;
-        let nonce_bytes = ctx.accounts.intent.nonce.to_le_bytes();
         token::close_account(CpiContext::new_with_signer(
             ctx.accounts.token_program.to_account_info(),
             CloseAccount {
@@ -619,11 +618,11 @@ pub struct ExecuteSwap<'info> {
         mut,
         has_one = user @ ErrorCode::Unauthorized,
         constraint = intent.status == IntentStatus::Settled @ ErrorCode::NotSettled,
-        close = user,  // reclaims rent → user after execution; deletes PDA so a new intent can be created
+        // No close = user here — keep the account alive so the frontend can display "Executed" status.
+        // Deleting it immediately made executed intents vanish from the UI before the user could see them.
     )]
     pub intent: Account<'info, IntentAccount>,
     /// CHECK: validated via has_one on intent.
-    #[account(mut)]
     pub user: UncheckedAccount<'info>,
     #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
     pub token_in_mint: Account<'info, Mint>,

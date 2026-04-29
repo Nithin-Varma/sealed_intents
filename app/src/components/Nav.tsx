@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import Logo from "./Logo";
 import WalletButton from "./WalletButton";
 
@@ -9,25 +10,21 @@ interface NavProps {
   setPage: (p: string) => void;
 }
 
-function NavLink({
-  id,
-  label,
-  current,
-  setPage,
-}: {
-  id: string;
-  label: string;
-  current: string;
-  setPage: (p: string) => void;
-}) {
+const NAV_ITEMS = [
+  { id: "home",    label: "Home",       href: "/" },
+  { id: "swap",    label: "Swap",       href: "/swap" },
+  { id: "intents", label: "My Intents", href: "/my-intents" },
+  // Live Auction hidden — re-enable once fetchAllIntents has dedicated RPC
+  // { id: "auction", label: "Live Auction", href: "/auction" },
+];
+
+function NavLink({ id, label, href, current }: { id: string; label: string; href: string; current: string }) {
   const active = current === id;
   return (
-    <button
-      onClick={() => setPage(id)}
+    <Link
+      href={href}
       style={{
-        background: "none",
-        border: "none",
-        cursor: "pointer",
+        textDecoration: "none",
         fontSize: 13.5,
         fontWeight: 500,
         color: active ? "#f1f5f9" : "#64748b",
@@ -51,7 +48,7 @@ function NavLink({
           }}
         />
       )}
-    </button>
+    </Link>
   );
 }
 
@@ -69,9 +66,7 @@ export default function Nav({ page, setPage }: NavProps) {
       className={scrolled ? "nav-b" : ""}
       style={{
         position: "fixed",
-        top: 0,
-        left: 0,
-        right: 0,
+        top: 0, left: 0, right: 0,
         width: "100%",
         zIndex: 100,
         transition: "background .3s",
@@ -92,16 +87,11 @@ export default function Nav({ page, setPage }: NavProps) {
           height: 58,
         }}
       >
-        <Logo onClick={setPage} />
+        <Logo onClick={() => setPage("home")} />
 
         <div style={{ display: "flex", gap: 28 }}>
-          {[
-            { id: "home",    label: "Home" },
-            { id: "swap",    label: "Swap" },
-            { id: "intents", label: "My Intents" },
-            { id: "auction", label: "Live Auction" },
-          ].map((item) => (
-            <NavLink key={item.id} id={item.id} label={item.label} current={page} setPage={setPage} />
+          {NAV_ITEMS.map((item) => (
+            <NavLink key={item.id} {...item} current={page} />
           ))}
         </div>
 
