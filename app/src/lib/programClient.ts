@@ -21,6 +21,10 @@ import { PROGRAM_ID as PROGRAM_ID_STR } from "./addresses";
 
 export const PROGRAM_ID = new PublicKey(PROGRAM_ID_STR);
 
+// On-chain size of an IntentAccount after the solver-keyed PDA refactor (bidders field added).
+// Old accounts (261 bytes) cannot be decoded with the new IDL — filter by size to skip them.
+const INTENT_ACCOUNT_SIZE = 585;
+
 const WINDOW_SECS: Record<string, number> = { "15s": 15, "30s": 30, "60s": 60 };
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
@@ -143,8 +147,9 @@ export async function fetchUserIntents(
   const provider = getProvider(connection, wallet);
   const program  = getProgram(provider);
 
-  // filter by user pubkey stored in IntentAccount.user
+  // filter by user pubkey + account size (skip pre-refactor accounts that can't be decoded)
   const accounts = await (program.account as any).intentAccount.all([
+    { dataSize: INTENT_ACCOUNT_SIZE },
     {
       memcmp: {
         offset: 8 + 1,  // discriminator (8) + bump (1)
@@ -186,7 +191,7 @@ export async function fetchAllIntents(connection: Connection): Promise<OnChainIn
   );
   const program = getProgram(provider);
 
-  const accounts = await (program.account as any).intentAccount.all();
+  const accounts = await (program.account as any).intentAccount.all([{ dataSize: INTENT_ACCOUNT_SIZE }]);
 
   return accounts.map(({ publicKey, account }: any) => {
     const a = account as any;

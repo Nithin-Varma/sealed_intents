@@ -23,6 +23,11 @@ import { SealedBidAuction } from "../intents/target/types/sealed_bid_auction";
 
 const POLL_INTERVAL_MS = 10_000;
 
+// On-chain byte size of an IntentAccount with the bidders field (discriminator included).
+// Old accounts from before the solver-keyed PDA refactor are 261 bytes and cannot be
+// decoded with the new IDL — filter them out by size so .all() never throws.
+const INTENT_ACCOUNT_SIZE = 585;
+
 function log(...args: unknown[]) {
   console.log(new Date().toISOString(), "[keeper]", ...args);
 }
@@ -87,7 +92,9 @@ async function tick(
   keeper: anchor.web3.Keypair,
   inFlight: Set<string>,
 ) {
-  const intents = await program.account.intentAccount.all();
+  // Filter by account size — old intents (pre-bidders field, 261 bytes) cannot be decoded
+  // with the new IDL and will throw a buffer range error. Skip them silently.
+  const intents = await program.account.intentAccount.all([{ dataSize: INTENT_ACCOUNT_SIZE }]);
   const now = Math.floor(Date.now() / 1000);
 
   // FIX: log how many intents found so you can confirm keeper is scanning
@@ -132,14 +139,14 @@ async function tick(
 
       log(`[${key.slice(0, 8)}] queuing MPC (${intent.bidCount} bids)...`);
 
-      const bidPDAs: PublicKey[] = [];
-      for (let i = 0; i < intent.bidCount; i++) {
-        const [pda] = PublicKey.findProgramAddressSync(
-          [Buffer.from("bid"), intentPDA.toBuffer(), Buffer.from([i])],
+      // Solver-keyed PDAs: derive each bid PDA from the solver pubkey stored in intent.bidders.
+      const bidders: PublicKey[] = (intent as any).bidders ?? [];
+      const bidPDAs = bidders.map(bidder =>
+        PublicKey.findProgramAddressSync(
+          [Buffer.from("bid"), intentPDA.toBuffer(), bidder.toBuffer()],
           program.programId
-        );
-        bidPDAs.push(pda);
-      }
+        )[0]
+      );
 
       const compOffset = new BN(randomBytes(8));
       const [signPdaAccount] = PublicKey.findProgramAddressSync(
