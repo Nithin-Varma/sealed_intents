@@ -458,7 +458,27 @@
           }
         },
         {
-          "name": "bid"
+          "name": "bid",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  105,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "intent"
+              },
+              {
+                "kind": "account",
+                "path": "winner"
+              }
+            ]
+          }
         },
         {
           "name": "winner_token_in",
@@ -968,23 +988,12 @@
         },
         {
           "name": "bid",
-          "writable": true
-        },
-        {
-          "name": "solver_bid_marker",
           "writable": true,
           "pda": {
             "seeds": [
               {
                 "kind": "const",
                 "value": [
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  95,
                   98,
                   105,
                   100
@@ -1153,19 +1162,6 @@
         159,
         17,
         117
-      ]
-    },
-    {
-      "name": "SolverBidMarker",
-      "discriminator": [
-        103,
-        175,
-        248,
-        64,
-        233,
-        106,
-        244,
-        80
       ]
     }
   ],
@@ -1347,6 +1343,11 @@
       "code": 6016,
       "name": "VaultAlreadyDrained",
       "msg": "Vault has already been drained"
+    },
+    {
+      "code": 6017,
+      "name": "AlreadyBid",
+      "msg": "Solver has already submitted a bid for this intent"
     }
   ],
   "types": [
@@ -1930,6 +1931,12 @@
           {
             "name": "nonce",
             "type": "u64"
+          },
+          {
+            "name": "bidders",
+            "type": {
+              "vec": "pubkey"
+            }
           }
         ]
       }
@@ -2391,18 +2398,6 @@
                 "generic": "O"
               }
             ]
-          }
-        ]
-      }
-    },
-    {
-      "name": "SolverBidMarker",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "bump",
-            "type": "u8"
           }
         ]
       }

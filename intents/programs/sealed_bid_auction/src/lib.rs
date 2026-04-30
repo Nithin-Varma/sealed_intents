@@ -83,6 +83,7 @@ pub mod sealed_bid_auction {
         intent.min_fill_nonce = min_fill_nonce;
         intent.enc_min_fill = enc_min_fill;
         intent.vault_bump = ctx.bumps.vault;
+        intent.bidders = Vec::new();
 
         token::transfer(
             CpiContext::new(
@@ -127,6 +128,12 @@ pub mod sealed_bid_auction {
             (intent.bid_count as usize) < MAX_BIDS,
             ErrorCode::MaxBidsReached
         );
+        // Solver-keyed PDAs make double-bidding impossible at the account level,
+        // but this gives a clearer error than ConstraintSeeds.
+        require!(
+            !intent.bidders.contains(&ctx.accounts.solver.key()),
+            ErrorCode::AlreadyBid
+        );
 
         let bid_index = intent.bid_count;
         let bid = &mut ctx.accounts.bid;
@@ -140,9 +147,8 @@ pub mod sealed_bid_auction {
         bid.enc_solver_hi = encrypted_solver_hi;
         bid.enc_fill_amount = encrypted_fill_amount;
 
-        ctx.accounts.solver_bid_marker.bump = ctx.bumps.solver_bid_marker;
-
         let intent = &mut ctx.accounts.intent;
+        intent.bidders.push(ctx.accounts.solver.key());
         intent.bid_count = bid_index
             .checked_add(1)
             .ok_or(ErrorCode::BidCountOverflow)?;
@@ -204,11 +210,16 @@ pub mod sealed_bid_auction {
         // Lock immediately — any second call will see Determining and be rejected.
         ctx.accounts.intent.status = IntentStatus::Determining;
 
+        // Extract bidders list before the loop (avoids borrow conflict with intent.status write above).
+        let bidders = ctx.accounts.intent.bidders.clone();
+
         let mut bids: Vec<(Pubkey, [u8; 32], u128)> = Vec::with_capacity(bid_count);
         for (i, acc_info) in ctx.remaining_accounts.iter().enumerate() {
             require!(acc_info.owner == &crate::ID, ErrorCode::InvalidBidAccount);
+            // Solver-keyed PDAs: derive from the i-th bidder's pubkey (stored in order).
+            let bidder = bidders[i];
             let expected_bid_key = Pubkey::find_program_address(
-                &[b"bid", intent_key.as_ref(), &[i as u8]],
+                &[b"bid", intent_key.as_ref(), bidder.as_ref()],
                 &crate::ID,
             )
             .0;
@@ -219,7 +230,7 @@ pub mod sealed_bid_auction {
                 BidAccount::try_deserialize(&mut &data[..])?
             };
             require!(bid.intent == intent_key, ErrorCode::InvalidBidAccount);
-            require!(bid.bid_index == i as u8, ErrorCode::InvalidBidAccount);
+            require!(bid.solver == bidder, ErrorCode::InvalidBidAccount);
             bids.push((*acc_info.key, bid.solver_pubkey, bid.nonce));
         }
 
@@ -316,14 +327,14 @@ pub mod sealed_bid_auction {
             ErrorCode::ExecutionDeadlinePassed
         );
         require!(ctx.accounts.bid.intent == ctx.accounts.intent.key(), ErrorCode::Unauthorized);
-        require!(
-            ctx.accounts.bid.bid_index == intent.winning_bid_index,
-            ErrorCode::Unauthorized
-        );
-        require!(
-            ctx.accounts.bid.solver == ctx.accounts.winner.key(),
-            ErrorCode::Unauthorized
-        );
+        // Verify winner is the solver stored at winning_bid_index in intent.bidders.
+        let winning_bidder = intent
+            .bidders
+            .get(intent.winning_bid_index as usize)
+            .copied()
+            .ok_or(ErrorCode::Unauthorized)?;
+        require!(ctx.accounts.winner.key() == winning_bidder, ErrorCode::Unauthorized);
+        require!(ctx.accounts.bid.solver == ctx.accounts.winner.key(), ErrorCode::Unauthorized);
 
         let fill_amount = intent.fill_amount;
         let amount_in = intent.amount_in;
@@ -461,6 +472,11 @@ pub struct IntentAccount {
     pub execution_deadline: i64,
     pub vault_bump: u8,
     pub nonce: u64,
+    // Ordered list of solver pubkeys who submitted bids — index matches bid_index.
+    // Solver-keyed PDAs use [b"bid", intent, solver] so there is no race condition:
+    // each solver owns exactly one slot, init fails cleanly if they try to double-bid.
+    #[max_len(10)]
+    pub bidders: Vec<Pubkey>,
 }
 
 #[account]
@@ -475,12 +491,6 @@ pub struct BidAccount {
     pub enc_solver_lo: [u8; 32], // ← starts at BID_ENC_OFFSET (byte 122)
     pub enc_solver_hi: [u8; 32],
     pub enc_fill_amount: [u8; 32],
-}
-
-#[account]
-#[derive(InitSpace)]
-pub struct SolverBidMarker {
-    pub bump: u8,
 }
 
 // ── Instruction account contexts ──────────────────────────────────────────────
@@ -526,22 +536,16 @@ pub struct SubmitBid<'info> {
     pub solver: Signer<'info>,
     #[account(mut)]
     pub intent: Account<'info, IntentAccount>,
+    // Solver-keyed PDA: one bid slot per solver per intent.
+    // If a solver tries to bid twice, `init` fails with "already in use" — no marker needed.
     #[account(
         init,
         payer = solver,
         space = 8 + BidAccount::INIT_SPACE,
-        seeds = [b"bid", intent.key().as_ref(), &[intent.bid_count]],
+        seeds = [b"bid", intent.key().as_ref(), solver.key().as_ref()],
         bump,
     )]
     pub bid: Account<'info, BidAccount>,
-    #[account(
-        init,
-        payer = solver,
-        space = 8 + SolverBidMarker::INIT_SPACE,
-        seeds = [b"solver_bid", intent.key().as_ref(), solver.key().as_ref()],
-        bump,
-    )]
-    pub solver_bid_marker: Account<'info, SolverBidMarker>,
     pub system_program: Program<'info, System>,
 }
 
@@ -636,8 +640,9 @@ pub struct ExecuteSwap<'info> {
         token::authority = intent,
     )]
     pub vault: Account<'info, TokenAccount>,
+    // Solver-keyed bid PDA: derived from winner's pubkey, not the bid index.
     #[account(
-        seeds = [b"bid", intent.key().as_ref(), &[intent.winning_bid_index]],
+        seeds = [b"bid", intent.key().as_ref(), winner.key().as_ref()],
         bump = bid.bump,
     )]
     pub bid: Account<'info, BidAccount>,
@@ -804,4 +809,6 @@ pub enum ErrorCode {
     NotRefundable,
     #[msg("Vault has already been drained")]
     VaultAlreadyDrained,
+    #[msg("Solver has already submitted a bid for this intent")]
+    AlreadyBid,
 }

@@ -48,17 +48,23 @@ import { PROGRAM_ID, RPC_URL, DEVNET_MINTS } from "../config/addresses";
 //    SOLVER_FILL_PCT=95 ANCHOR_WALLET=~/.config/solana/id.json npx ts-node solver.ts
 //
 const SOLVER_FILL_RATE_PCT: number = (() => {
-  const raw = parseInt(process.env.SOLVER_FILL_PCT ?? "99", 10);
+  const raw = parseFloat(process.env.SOLVER_FILL_PCT ?? "99");
   if (isNaN(raw) || raw <= 0 || raw > 100) {
     console.warn(`[solver] Invalid SOLVER_FILL_PCT="${process.env.SOLVER_FILL_PCT}", defaulting to 99`);
     return 99;
   }
-  return raw;
+  // Round to 3 decimal places to avoid float noise (99.991 stays 99.991, not 99.99100000001)
+  return Math.round(raw * 1000) / 1000;
 })();
 
 // if no event received in this many ms, reconnect listeners
 const SILENCE_TIMEOUT_MS = 60 * 1000; // 1 minute — detect dead WebSocket faster
 const POLL_INTERVAL_MS   = 20 * 1000; // 20s — fallback poll for missed events
+
+// On-chain byte size of an IntentAccount with the bidders field (discriminator included).
+// Old accounts from before the solver-keyed PDA refactor are 261 bytes and cannot be
+// decoded with the new IDL — filter them out by size so .all() never throws.
+const INTENT_ACCOUNT_SIZE = 585;
 
 function log(...args: unknown[]) {
   console.log(new Date().toISOString(), "[solver]", ...args);
@@ -102,16 +108,10 @@ function splitPubkey(pubkey: Uint8Array): { lo: bigint; hi: bigint } {
   return { lo, hi };
 }
 
-function deriveBidPDA(programId: PublicKey, intentPDA: PublicKey, bidIndex: number): PublicKey {
+// Solver-keyed bid PDA: one slot per (intent, solver) — eliminates bid_count race conditions.
+function deriveBidPDA(programId: PublicKey, intentPDA: PublicKey, solver: PublicKey): PublicKey {
   return PublicKey.findProgramAddressSync(
-    [Buffer.from("bid"), intentPDA.toBuffer(), Buffer.from([bidIndex])],
-    programId
-  )[0];
-}
-
-function deriveSolverBidMarkerPDA(programId: PublicKey, intentPDA: PublicKey, solver: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [Buffer.from("solver_bid"), intentPDA.toBuffer(), solver.toBuffer()],
+    [Buffer.from("bid"), intentPDA.toBuffer(), solver.toBuffer()],
     programId
   )[0];
 }
@@ -138,12 +138,14 @@ async function backfillOpenIntents(
   program: Program<SealedBidAuction>,
   solver: anchor.web3.Keypair,
   mxePublicKey: Uint8Array,
-  myBids: Map<string, number>,
+  myBids: Set<string>,
 ) {
   const now = Math.floor(Date.now() / 1000);
   let all: Awaited<ReturnType<typeof program.account.intentAccount.all>>;
   try {
-    all = await program.account.intentAccount.all();
+    // Filter by account size — old intents (pre-bidders field, 261 bytes) cannot be decoded
+    // with the new IDL and will throw a buffer range error if included.
+    all = await program.account.intentAccount.all([{ dataSize: INTENT_ACCOUNT_SIZE }]);
   } catch (e) {
     log("backfill: failed to fetch intents:", e);
     return;
@@ -158,31 +160,19 @@ async function backfillOpenIntents(
     if (!("open" in intent.status)) continue;
     if (now >= intent.endTime.toNumber()) continue;
 
-    // check if we already bid using the SolverBidMarker PDA
-    const markerPDA = deriveSolverBidMarkerPDA(program.programId, intentPDA, solver.publicKey);
-    const markerInfo = await program.provider.connection.getAccountInfo(markerPDA);
-
-    if (markerInfo) {
-      // already bid — find our bid index by scanning bid accounts
-      for (let i = 0; i < intent.bidCount; i++) {
-        const bidPDA = deriveBidPDA(program.programId, intentPDA, i);
-        try {
-          const bid = await program.account.bidAccount.fetch(bidPDA);
-          if (bid.solver.equals(solver.publicKey)) {
-            myBids.set(intentKey, i);
-            log(`backfill: [${intentKey.slice(0, 8)}] already bid at index ${i}`);
-            break;
-          }
-        } catch { /* skip */ }
-      }
+    // Solver-keyed PDA: check if our bid account already exists on-chain.
+    const bidPDA = deriveBidPDA(program.programId, intentPDA, solver.publicKey);
+    const bidInfo = await program.provider.connection.getAccountInfo(bidPDA);
+    if (bidInfo) {
+      myBids.add(intentKey);
+      log(`backfill: [${intentKey.slice(0, 8)}] already bid`);
       continue;
     }
 
-    // FIX #4: use BN integer arithmetic — no toNumber() float precision loss
-    const fillAmount = BigInt(intent.amountIn.muln(SOLVER_FILL_RATE_PCT).divn(100).toString());
+    // Float fill rate: floor to whole tokens, no BN precision loss
+    const fillAmount = BigInt(Math.floor(Number(intent.amountIn.toString()) * (SOLVER_FILL_RATE_PCT / 100)));
     if (fillAmount === BigInt(0)) continue;
 
-    // FIX #3: check balance before bidding
     if (!(await hasSufficientBalance(program.provider.connection, solver.publicKey, intent.tokenOutMint, fillAmount))) {
       log(`backfill: [${intentKey.slice(0, 8)}] insufficient token_out balance, skipping`);
       continue;
@@ -192,9 +182,9 @@ async function backfillOpenIntents(
     const fillHuman   = (Number(fillAmount) / 10 ** tokenOutDec).toFixed(tokenOutDec);
     log(`backfill: [${intentKey.slice(0, 8)}] bidding ${fillHuman} token_out (${SOLVER_FILL_RATE_PCT}% of amountIn)...`);
     try {
-      const bidIndex = await submitBid(program, solver, mxePublicKey, intentPDA, fillAmount);
-      myBids.set(intentKey, bidIndex);
-      log(`backfill: [${intentKey.slice(0, 8)}] ✓ bid submitted (index ${bidIndex})`);
+      await submitBid(program, solver, mxePublicKey, intentPDA, fillAmount);
+      myBids.add(intentKey);
+      log(`backfill: [${intentKey.slice(0, 8)}] ✓ bid submitted`);
     } catch (e: any) {
       const msg = await unwrapTxError(e, program.provider.connection);
       log(`backfill: [${intentKey.slice(0, 8)}] bid failed:\n${msg}`);
@@ -216,16 +206,17 @@ async function main() {
   const arciumEnv     = getArciumEnv();
   const clusterAccount = getClusterAccAddress(arciumEnv.arciumClusterOffset);
 
-  const mxePublicKey = await getMXEPublicKey(provider, program.programId);
-  if (!mxePublicKey) throw new Error("could not fetch MXE public key");
+  const mxePublicKeyOrNull = await getMXEPublicKey(provider, program.programId);
+  if (!mxePublicKeyOrNull) throw new Error("could not fetch MXE public key");
+  const mxePublicKey: Uint8Array = mxePublicKeyOrNull; // non-null, captured safely in closures
 
   log("Started. Pubkey:", solver.publicKey.toBase58());
   log(`Fill rate: ${SOLVER_FILL_RATE_PCT}%  (set SOLVER_FILL_PCT env var to change)`);
   log(`  → For a 10-token intent: bot bids ${(10 * SOLVER_FILL_RATE_PCT / 100).toFixed(4)} tokens`);
   log(`  → User's min_fill must be < bot's bid, or no winner will be picked`);
 
-  // intent key → bid index we submitted
-  const myBids   = new Map<string, number>();
+  // intent keys where we have submitted a bid (solver-keyed PDAs — no index needed)
+  const myBids   = new Set<string>();
   // intents where we've already queued determine_winner
   const inFlight = new Set<string>();
 
@@ -250,11 +241,10 @@ async function main() {
       lastEventTime = Date.now();
       const intentKey = ev.intent.toBase58();
 
-      // FIX #4: BN integer math — multiply by SOLVER_FILL_RATE_PCT, divide by 100
-      const fillAmount = BigInt(ev.amountIn.muln(SOLVER_FILL_RATE_PCT).divn(100).toString());
+      // Float fill rate — supports values like 99.991
+      const fillAmount = BigInt(Math.floor(Number(ev.amountIn.toString()) * (SOLVER_FILL_RATE_PCT / 100)));
       if (fillAmount === BigInt(0)) return;
 
-      // FIX #3: fetch intent to get tokenOutMint and log human-readable amounts
       let tokenOutMint: PublicKey;
       let amtInHuman = ev.amountIn.toString();
       let fillHuman  = fillAmount.toString();
@@ -262,8 +252,7 @@ async function main() {
         const intentAcct = await program.account.intentAccount.fetch(ev.intent);
         tokenOutMint = intentAcct.tokenOutMint;
 
-        // human-readable logging (SOL=9 decimals, test tokens=6)
-        const WSOL_MINT   = "So11111111111111111111111111111111111111112"; // same on all clusters
+        const WSOL_MINT   = "So11111111111111111111111111111111111111112";
         const tokenInDec  = intentAcct.tokenInMint.toBase58() === WSOL_MINT ? 9 : 6;
         const tokenOutDec = intentAcct.tokenOutMint.toBase58() === WSOL_MINT ? 9 : 6;
         amtInHuman = (Number(BigInt(ev.amountIn.toString())) / 10 ** tokenInDec).toFixed(4);
@@ -280,16 +269,16 @@ async function main() {
         return;
       }
       try {
-        const bidIndex = await submitBid(program, solver, mxePublicKey, ev.intent, fillAmount);
-        myBids.set(intentKey, bidIndex);
-        log(`[${intentKey.slice(0, 8)}] ✓ bid submitted (index ${bidIndex})`);
+        await submitBid(program, solver, mxePublicKey, ev.intent, fillAmount);
+        myBids.add(intentKey);
+        log(`[${intentKey.slice(0, 8)}] ✓ bid submitted`);
       } catch (e: any) {
         const msg = await unwrapTxError(e, provider.connection);
         log(`[${intentKey.slice(0, 8)}] bid failed:\n${msg}`);
       }
     });
 
-    // bidding closed → race to call determine_winner
+    // bidding closed → race to call determine_winner (only if we bid on this intent)
     const id2 = program.addEventListener("biddingClosedEvent", async (ev: Event["biddingClosedEvent"]) => {
       lastEventTime = Date.now();
       const intentKey = ev.intent.toBase58();
@@ -324,12 +313,9 @@ async function main() {
     const id3 = program.addEventListener("winnerRevealedEvent", async (ev: Event["winnerRevealedEvent"]) => {
       lastEventTime = Date.now();
       const intentKey = ev.intent.toBase58();
-      const myBidIndex = myBids.get(intentKey);
       inFlight.delete(intentKey);
       myBids.delete(intentKey);
 
-      // FIX #5: ev is properly typed — cast only what IDL may not expose perfectly
-      // winningBidIndex is u8 in Rust → number in TS; compare as numbers
       const winningBidIndex: number = (ev as any).winningBidIndex;
       const fillAmount: number      = (ev as any).fillAmount;
 
@@ -338,16 +324,26 @@ async function main() {
         return;
       }
 
-      const won = myBidIndex !== undefined && winningBidIndex === myBidIndex;
-      if (!won) {
-        log(`[${intentKey.slice(0, 8)}] did not win (winner index ${winningBidIndex}, our index ${myBidIndex ?? "n/a"})`);
+      // Fetch intent to read intent.bidders[winningBidIndex] and verify we won.
+      // Solver-keyed PDAs: no bid index stored locally — winner identity lives on-chain.
+      let intent: Awaited<ReturnType<typeof program.account.intentAccount.fetch>>;
+      try {
+        intent = await program.account.intentAccount.fetch(ev.intent);
+      } catch (e: any) {
+        log(`[${intentKey.slice(0, 8)}] could not fetch intent after MPC:`, e);
+        return;
+      }
+
+      const bidders: PublicKey[] = (intent as any).bidders ?? [];
+      const winner = bidders[winningBidIndex];
+      if (!winner || !winner.equals(solver.publicKey)) {
+        log(`[${intentKey.slice(0, 8)}] did not win (winner index ${winningBidIndex} → ${winner?.toBase58().slice(0, 8) ?? "unknown"})`);
         return;
       }
 
       log(`[${intentKey.slice(0, 8)}] 🏆 won! executing swap (fill=${fillAmount})...`);
       try {
-        const intent = await program.account.intentAccount.fetch(ev.intent);
-        await executeSwap(program, provider, solver, ev.intent, intent, winningBidIndex);
+        await executeSwap(program, provider, solver, ev.intent, intent);
         log(`[${intentKey.slice(0, 8)}] ✅ swap executed`);
       } catch (e: any) {
         const msg = await unwrapTxError(e, provider.connection);
@@ -405,12 +401,7 @@ async function submitBid(
   mxePublicKey: Uint8Array,
   intentPDA: PublicKey,
   fillAmount: bigint,
-  attempt = 0,
-): Promise<number> {
-  if (attempt > 3) throw new Error("submitBid: too many retries (bid index conflicts)");
-
-  const intent   = await program.account.intentAccount.fetch(intentPDA);
-  const bidIndex = intent.bidCount;
+): Promise<void> {
   const { lo, hi } = splitPubkey(solver.publicKey.toBytes());
 
   const privKey    = x25519.utils.randomSecretKey();
@@ -420,54 +411,24 @@ async function submitBid(
   const nonce      = randomBytes(16);
   const ciphertext = cipher.encrypt([lo, hi, fillAmount], nonce);
 
-  const bidPDA          = deriveBidPDA(program.programId, intentPDA, bidIndex);
-  const solverBidMarker = deriveSolverBidMarkerPDA(program.programId, intentPDA, solver.publicKey);
+  // Solver-keyed PDA: derived from solver pubkey — no bid_count fetch needed, no race condition.
+  const bidPDA = deriveBidPDA(program.programId, intentPDA, solver.publicKey);
 
-  try {
-    await program.methods
-      .submitBid(
-        Array.from(ciphertext[0]),
-        Array.from(ciphertext[1]),
-        Array.from(ciphertext[2]),
-        Array.from(pubKey),
-        new BN(deserializeLE(nonce).toString()),
-      )
-      .accountsPartial({
-        solver:           solver.publicKey,
-        intent:           intentPDA,
-        bid:              bidPDA,
-        solverBidMarker,
-      } as any)
-      .signers([solver])
-      // Use preflight simulation (no skipPreflight) so index-conflict errors surface as proper
-      // "already in use" simulation messages rather than the Anchor/web3.js "Unknown action 'undefined'"
-      // mismatch that masks the real error. preflightCommitment:"processed" avoids "Blockhash not found"
-      // on devnet where "confirmed" lags.
-      .rpc({ commitment: "confirmed", preflightCommitment: "processed" });
-  } catch (e: any) {
-    // Race condition: another solver grabbed this bid index first.
-    // Re-fetch the latest bidCount and retry with the new index.
-    const errMsg = await unwrapTxError(e, program.provider.connection);
-    const isIndexConflict =
-      errMsg.includes("already in use") ||
-      errMsg.includes("already been processed") ||
-      errMsg.includes("custom program error: 0x0") ||
-      // ConstraintSeeds (0x7d6 = 2006): bid PDA derived with stale bid_count
-      // — another solver submitted between our fetch and our tx landing
-      errMsg.includes("ConstraintSeeds") ||
-      errMsg.includes("0x7d6") ||
-      errMsg.includes("2006") ||
-      // Fallback: Anchor/web3.js mismatch masking any of the above
-      errMsg.includes("Unknown action 'undefined'");
-    if (isIndexConflict) {
-      log(`submitBid: index ${bidIndex} conflict (attempt ${attempt + 1}), retrying...`);
-      await new Promise(r => setTimeout(r, 400)); // brief wait for chain state to settle
-      return submitBid(program, solver, mxePublicKey, intentPDA, fillAmount, attempt + 1);
-    }
-    throw e;
-  }
-
-  return bidIndex;
+  await program.methods
+    .submitBid(
+      Array.from(ciphertext[0]),
+      Array.from(ciphertext[1]),
+      Array.from(ciphertext[2]),
+      Array.from(pubKey),
+      new BN(deserializeLE(nonce).toString()),
+    )
+    .accountsPartial({
+      solver: solver.publicKey,
+      intent: intentPDA,
+      bid:    bidPDA,
+    } as any)
+    .signers([solver])
+    .rpc({ commitment: "confirmed", preflightCommitment: "processed" });
 }
 
 async function triggerDetermineWinner(
@@ -478,7 +439,10 @@ async function triggerDetermineWinner(
   intentPDA: PublicKey,
   bidCount: number,
 ) {
-  const bidPDAs   = Array.from({ length: bidCount }, (_, i) => deriveBidPDA(program.programId, intentPDA, i));
+  // Fetch intent to get the ordered bidders list — bid PDAs are (intent, solver_pubkey).
+  const intent = await program.account.intentAccount.fetch(intentPDA);
+  const bidders: PublicKey[] = (intent as any).bidders ?? [];
+  const bidPDAs = bidders.map(bidder => deriveBidPDA(program.programId, intentPDA, bidder));
   const compOffset = new BN(randomBytes(8));
 
   const [signPdaAccount] = PublicKey.findProgramAddressSync(
@@ -513,13 +477,13 @@ async function executeSwap(
   solver: anchor.web3.Keypair,
   intentPDA: PublicKey,
   intent: Awaited<ReturnType<typeof program.account.intentAccount.fetch>>,
-  winningBidIndex: number,
 ) {
   const [vaultPDA] = PublicKey.findProgramAddressSync(
     [Buffer.from("vault"), intentPDA.toBuffer()],
     program.programId
   );
-  const bidPDA = deriveBidPDA(program.programId, intentPDA, winningBidIndex);
+  // Solver-keyed bid PDA — derived from our pubkey, not the winning bid index.
+  const bidPDA = deriveBidPDA(program.programId, intentPDA, solver.publicKey);
 
   // Ensure solver's ATAs exist
   await getOrCreateAssociatedTokenAccount(provider.connection, solver, intent.tokenInMint,  solver.publicKey);
