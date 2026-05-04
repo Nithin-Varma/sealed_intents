@@ -34,11 +34,11 @@ export function fmtBal(raw: string, decimals = 2): string {
 
 export function useTokenBalances(): Balances {
   const { connection }          = useConnection();
-  const { publicKey, connected } = useWallet();
+  const { publicKey } = useWallet();
   const [balances, setBalances]  = useState<Balances>({});
 
   const fetchBalances = useCallback(async () => {
-    if (!publicKey || !connected) {
+    if (!publicKey) {
       setBalances({});
       return;
     }
@@ -75,14 +75,13 @@ export function useTokenBalances(): Balances {
     } catch (err) {
       console.warn("[useTokenBalances] fetch failed:", err);
     }
-  }, [connection, publicKey, connected]);
+  }, [connection, publicKey]);
 
   useEffect(() => {
     fetchBalances();
-    if (!connected) return;
     const id = setInterval(fetchBalances, 30_000);
     return () => clearInterval(id);
-  }, [fetchBalances, connected]);
+  }, [fetchBalances]);
 
   return balances;
 }

@@ -67,7 +67,7 @@ export default function HomePage({ setPage, connected }: HomePageProps) {
               <h1 className="fu" style={{ animationDelay: ".1s",  fontWeight: 350, letterSpacing: "-.055em", lineHeight: 1.04, marginBottom: 22 }}>
                 <span style={{ color: "#f1f5f9", fontSize: 58 }} >Your large trade</span><br />
                 <span style={{ color: "#f1f5f9" , fontSize: 58}}>deserves better than</span><br />
-                <span className="gt" style={{fontSize: 58, fontWeight: 550}}>a public pool.</span>
+                <span className="gt" style={{fontSize: 58, fontWeight: 550}}>a public AMM</span>
               </h1>
 
               <p className="fu" style={{ animationDelay: ".18s", fontSize: 15.5, color: "#64748b", lineHeight: 1.7, maxWidth: 480, marginBottom: 16 }}>

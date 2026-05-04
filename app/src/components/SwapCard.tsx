@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useConnection, useAnchorWallet } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { ILock, IShield, IArrow } from "./Icons";
 import TokenSelector from "./TokenSelector";
 import { TOKENS, Token } from "@/lib/data";
 import { DEVNET_TOKENS, DevnetToken } from "@/lib/tokens";
-import { createIntent } from "@/lib/programClient";
+import { createIntent, getSuggestedFill, FillSuggestion } from "@/lib/programClient";
 import { useTokenBalances, fmtBal } from "@/lib/useTokenBalances";
+import { useTokenPrices, getTokenPrice } from "@/lib/useTokenPrices";
 
 interface SwapCardProps {
   connected: boolean;
@@ -26,6 +27,123 @@ const STATE_LABEL: Record<TxState, string> = {
   done:       "Intent created! ✓",
   error:      "Transaction failed — retry",
 };
+
+// ─── AI Suggestion Card ───────────────────────────────────────────────────────
+
+function AISuggestionPill({
+  loading,
+  suggestion,
+  toSymbol,
+  onUse,
+}: {
+  loading:    boolean;
+  suggestion: FillSuggestion | null;
+  toSymbol:   string;
+  onUse:      (v: string) => void;
+}) {
+  const [tooltip, setTooltip] = useState(false);
+
+  const dataLabel = suggestion
+    ? suggestion.routeDataPoints > 0
+      ? `${suggestion.routeDataPoints} swap${suggestion.routeDataPoints !== 1 ? "s" : ""} on this route`
+      : `${suggestion.dataPoints} global swap${suggestion.dataPoints !== 1 ? "s" : ""} (new route)`
+    : "";
+
+  const confidenceColor =
+    suggestion?.confidence === "high"   ? "#10b981" :
+    suggestion?.confidence === "medium" ? "#f59e0b" : "#94a3b8";
+
+  return (
+    <div style={{ marginTop: 12, borderRadius: 14, background: "linear-gradient(135deg, rgba(109,40,217,.22) 0%, rgba(6,182,212,.1) 100%)", border: "1px solid rgba(139,92,246,.45)", padding: "12px 14px", position: "relative", overflow: "hidden" }}>
+
+      {/* Animated shimmer top bar */}
+      <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 2, background: "linear-gradient(90deg, transparent 0%, #7c3aed 30%, #06b6d4 70%, transparent 100%)", opacity: 0.8 }} />
+
+      {/* Subtle bg glow */}
+      <div style={{ position: "absolute", top: -20, right: -20, width: 80, height: 80, borderRadius: "50%", background: "radial-gradient(circle, rgba(124,58,237,.15) 0%, transparent 70%)", pointerEvents: "none" }} />
+
+      {loading ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "2px 0" }}>
+          <div style={{ width: 28, height: 28, borderRadius: 8, background: "rgba(124,58,237,.2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, flexShrink: 0 }}>✦</div>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: "#a78bfa", letterSpacing: ".05em", textTransform: "uppercase", marginBottom: 2 }}>AI Agent</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{ display: "inline-block", width: 9, height: 9, border: "1.5px solid rgba(124,58,237,.3)", borderTopColor: "#a78bfa", borderRadius: "50%" }} className="spin" />
+              <span style={{ fontSize: 11, color: "#64748b" }}>Analyzing swap history…</span>
+            </div>
+          </div>
+        </div>
+      ) : suggestion?.suggestion ? (
+        <div style={{ position: "relative", zIndex: 1 }}>
+
+          {/* Header row */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+              <div style={{ width: 24, height: 24, borderRadius: 7, background: "linear-gradient(135deg, #5b21b6, #0891b2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, flexShrink: 0 }}>✦</div>
+              <span style={{ fontSize: 10.5, fontWeight: 800, color: "#c4b5fd", letterSpacing: ".08em", textTransform: "uppercase" }}>AI Agent</span>
+              <span style={{ fontSize: 10, color: "#475569", fontWeight: 500 }}>· {dataLabel}</span>
+            </div>
+
+            {/* Info icon */}
+            <div style={{ position: "relative" }}>
+              <div
+                onMouseEnter={() => setTooltip(true)}
+                onMouseLeave={() => setTooltip(false)}
+                style={{ width: 16, height: 16, borderRadius: "50%", background: "rgba(124,58,237,.2)", border: "1px solid rgba(139,92,246,.4)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 800, color: "#a78bfa", cursor: "default", userSelect: "none" }}
+              >
+                i
+              </div>
+              {tooltip && (
+                <div style={{ position: "absolute", bottom: "calc(100% + 8px)", right: 0, width: 240, background: "#0a0c18", border: "1px solid rgba(124,58,237,.4)", borderRadius: 12, padding: "12px 14px", zIndex: 99, pointerEvents: "none", boxShadow: "0 12px 40px rgba(0,0,0,.7)" }}>
+                  <div style={{ position: "absolute", bottom: -5, right: 5, width: 8, height: 8, background: "#0a0c18", border: "1px solid rgba(124,58,237,.4)", borderTop: "none", borderLeft: "none", rotate: "45deg" }} />
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#c4b5fd", marginBottom: 7, display: "flex", alignItems: "center", gap: 5 }}>
+                    <span>✦</span> How the AI picks this
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "#94a3b8", lineHeight: 1.65, marginBottom: 8 }}>
+                    This is your <b style={{ color: "#f1f5f9" }}>floor</b> — solvers compete blind and often beat it. Your actual fill is likely <b style={{ color: "#10b981" }}>higher</b>.
+                  </div>
+                  {suggestion.explanation && (
+                    <div style={{ fontSize: 11, color: "#64748b", fontStyle: "italic", lineHeight: 1.5, marginBottom: 8, paddingLeft: 8, borderLeft: "2px solid rgba(124,58,237,.3)" }}>
+                      {suggestion.explanation}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                    <div style={{ width: 6, height: 6, borderRadius: "50%", background: confidenceColor, flexShrink: 0 }} />
+                    <span style={{ fontSize: 10, color: confidenceColor, fontWeight: 600 }}>
+                      {suggestion.confidence === "high"   ? "High confidence" :
+                       suggestion.confidence === "medium" ? "Medium confidence" :
+                                                            "Low confidence — new route"}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Amount + Use */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 22, fontWeight: 800, color: "#f1f5f9", letterSpacing: "-.03em", lineHeight: 1 }}>
+                {suggestion.suggestion}
+                <span style={{ fontSize: 13, fontWeight: 600, color: "#7c3aed", marginLeft: 6 }}>{toSymbol}</span>
+              </div>
+              <div style={{ fontSize: 10.5, color: "#94a3b8", marginTop: 4 }}>
+                Solvers bid blind you may receive <span style={{ color: "#10b981", fontWeight: 600 }}>more than this</span>
+              </div>
+            </div>
+
+            <button
+              onClick={() => onUse(suggestion.suggestion!)}
+              style={{ flexShrink: 0, padding: "9px 18px", borderRadius: 10, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "Inter, sans-serif", background: "linear-gradient(135deg, #5b21b6, #0891b2)", border: "none", color: "#fff", boxShadow: "0 0 16px rgba(124,58,237,.4)", transition: "all .15s", letterSpacing: ".02em" }}
+            >
+              Use ↗
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export default function SwapCard({ connected, setPage, compact = false }: SwapCardProps) {
   const [fromDev, setFromDev] = useState<DevnetToken>(DEVNET_TOKENS[0]);
@@ -46,15 +164,62 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
   const [txSig,   setTxSig]   = useState<string | null>(null);
   const [errMsg,  setErrMsg]  = useState<string | null>(null);
 
+  const [suggestion,    setSuggestion]    = useState<FillSuggestion | null>(null);
+  const [suggLoading,   setSuggLoading]   = useState(false);
+  const suggTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const { connection } = useConnection();
   const anchorWallet   = useAnchorWallet();
   const { setVisible } = useWalletModal();
   const balances       = useTokenBalances();
+  const livePrices     = useTokenPrices();
+
+  // ── AI fill suggestion — debounced 700ms after amount/token changes ──────────
+  useEffect(() => {
+    // Clear previous timer
+    if (suggTimerRef.current) clearTimeout(suggTimerRef.current);
+
+    // Need an amount to suggest anything meaningful
+    if (!fromAmt || parseFloat(fromAmt) <= 0) {
+      setSuggestion(null);
+      setSuggLoading(false);
+      return;
+    }
+
+    setSuggLoading(true);
+    suggTimerRef.current = setTimeout(async () => {
+      try {
+        const result = await getSuggestedFill(
+          connection,
+          fromDev.mint.toBase58(),
+          toDev.mint.toBase58(),
+          fromDev.symbol,
+          toDev.symbol,
+          fromAmt,
+        );
+        setSuggestion(result);
+      } catch {
+        setSuggestion(null);
+      } finally {
+        setSuggLoading(false);
+      }
+    }, 700);
+
+    return () => {
+      if (suggTimerRef.current) clearTimeout(suggTimerRef.current);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromAmt, fromDev.mint, toDev.mint]);
 
   const calc = (v: string, ft: Token, tt: Token) => {
     if (!v || isNaN(Number(v))) { setToAmt(""); return; }
-    setToAmt(((parseFloat(v) * ft.price) / tt.price).toFixed(4));
+    const fromPrice = getTokenPrice(livePrices, ft.symbol);
+    const toPrice   = getTokenPrice(livePrices, tt.symbol);
+    setToAmt(((parseFloat(v) * fromPrice) / toPrice).toFixed(4));
   };
+
+  // Recalculate estimated output whenever live prices refresh
+  useEffect(() => { if (fromAmt) calc(fromAmt, fromDisplay, toDisplay); }, [livePrices]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleFrom = (v: string) => { setFromAmt(v); calc(v, fromDisplay, toDisplay); };
 
@@ -182,6 +347,16 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
             <input className="ai" value={minFill} onChange={(e) => setMinFill(e.target.value)} placeholder="0" disabled={busy} style={{ flex: 1, fontSize: compact ? 15 : 17, fontWeight: 600, textAlign: "right", background: "rgba(6,9,18,.55)", border: "1px solid rgba(255,255,255,.07)", borderRadius: compact ? 8 : 9, padding: compact ? "6px 10px" : "8px 12px" }} />
             <span style={{ color: "#94a3b8", fontSize: compact ? 12 : 13, fontWeight: 500, flexShrink: 0 }}>{toDev.symbol}</span>
           </div>
+          {/* AI Agent suggestion */}
+          {(suggLoading || suggestion?.suggestion) && (
+            <AISuggestionPill
+              loading={suggLoading}
+              suggestion={suggestion}
+              toSymbol={toDev.symbol}
+              onUse={(v) => setMinFill(v)}
+            />
+          )}
+
           <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 8 }}>
             <ILock s={10} />
             <span style={{ fontSize: 10.5, color: "#7c3aed" }}>Encrypted — solvers bid blind via Arcium MPC</span>

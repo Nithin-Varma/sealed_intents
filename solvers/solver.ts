@@ -31,6 +31,56 @@ import { SealedBidAuction } from "../intents/target/types/sealed_bid_auction";
 // All addresses live in config/addresses.ts — edit there, not here.
 import { PROGRAM_ID, RPC_URL, DEVNET_MINTS } from "../config/addresses";
 
+// ─── Token price + decimals registry ─────────────────────────────────────────
+// The solver must know each token's USD price and decimals to compute the correct
+// fill amount. Without this, cross-decimal pairs (SOL 9dec ↔ USDC 6dec) produce
+// wildly wrong bids (e.g. 999 USDC for 1 SOL instead of ~158 USDC).
+
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+
+interface MintInfo { decimals: number; priceUsd: number }
+
+// Known mints — test stablecoins hardcoded at $1, SOL price fetched live
+const MINT_INFO: Record<string, MintInfo> = {
+  [WSOL_MINT]:              { decimals: 9, priceUsd: 158 }, // priceUsd updated by fetchSolPrice()
+  [DEVNET_MINTS.TUSDC_A]:   { decimals: 6, priceUsd: 1 },
+  [DEVNET_MINTS.TUSDC_B]:   { decimals: 6, priceUsd: 1 },
+};
+
+async function fetchSolPrice(): Promise<void> {
+  try {
+    const res  = await fetch(`https://lite-api.jup.ag/price/v2?ids=${WSOL_MINT}`);
+    const json = await res.json() as any;
+    const price = parseFloat(json?.data?.[WSOL_MINT]?.price ?? "0");
+    if (price > 0) {
+      MINT_INFO[WSOL_MINT].priceUsd = price;
+      log(`SOL price updated: $${price.toFixed(2)}`);
+    }
+  } catch (e) {
+    log(`SOL price fetch failed, using last known $${MINT_INFO[WSOL_MINT].priceUsd.toFixed(2)}:`, e);
+  }
+}
+
+/**
+ * Compute how many tokenOut raw units the solver should offer for amountIn tokenIn.
+ * Accounts for different decimals AND different USD prices between the two tokens.
+ */
+function computeFillAmount(
+  amountInRaw:    bigint,
+  tokenInMint:    string,
+  tokenOutMint:   string,
+  fillRatePct:    number,
+): bigint {
+  const inInfo  = MINT_INFO[tokenInMint]  ?? { decimals: 6, priceUsd: 1 };
+  const outInfo = MINT_INFO[tokenOutMint] ?? { decimals: 6, priceUsd: 1 };
+
+  // Convert raw → human → price-adjust → human out → raw out
+  const amountInHuman  = Number(amountInRaw) / Math.pow(10, inInfo.decimals);
+  const fillHuman      = amountInHuman * (inInfo.priceUsd / outInfo.priceUsd) * (fillRatePct / 100);
+  const fillRaw        = Math.floor(fillHuman * Math.pow(10, outInfo.decimals));
+  return BigInt(fillRaw);
+}
+
 // ─── Solver configuration ─────────────────────────────────────────────────────
 //
 //  SOLVER_FILL_PCT (env var, default 99)
@@ -169,8 +219,9 @@ async function backfillOpenIntents(
       continue;
     }
 
-    // Float fill rate: floor to whole tokens, no BN precision loss
-    const fillAmount = BigInt(Math.floor(Number(intent.amountIn.toString()) * (SOLVER_FILL_RATE_PCT / 100)));
+    const tokenInMintStr  = intent.tokenInMint.toBase58();
+    const tokenOutMintStr = intent.tokenOutMint.toBase58();
+    const fillAmount = computeFillAmount(BigInt(intent.amountIn.toString()), tokenInMintStr, tokenOutMintStr, SOLVER_FILL_RATE_PCT);
     if (fillAmount === BigInt(0)) continue;
 
     if (!(await hasSufficientBalance(program.provider.connection, solver.publicKey, intent.tokenOutMint, fillAmount))) {
@@ -178,8 +229,8 @@ async function backfillOpenIntents(
       continue;
     }
 
-    const tokenOutDec = 6;
-    const fillHuman   = (Number(fillAmount) / 10 ** tokenOutDec).toFixed(tokenOutDec);
+    const outInfo   = MINT_INFO[tokenOutMintStr] ?? { decimals: 6, priceUsd: 1 };
+    const fillHuman = (Number(fillAmount) / 10 ** outInfo.decimals).toFixed(4);
     log(`backfill: [${intentKey.slice(0, 8)}] bidding ${fillHuman} token_out (${SOLVER_FILL_RATE_PCT}% of amountIn)...`);
     try {
       await submitBid(program, solver, mxePublicKey, intentPDA, fillAmount);
@@ -209,6 +260,10 @@ async function main() {
   const mxePublicKeyOrNull = await getMXEPublicKey(provider, program.programId);
   if (!mxePublicKeyOrNull) throw new Error("could not fetch MXE public key");
   const mxePublicKey: Uint8Array = mxePublicKeyOrNull; // non-null, captured safely in closures
+
+  // Fetch live SOL price immediately, then refresh every 60s
+  await fetchSolPrice();
+  setInterval(fetchSolPrice, 60_000);
 
   log("Started. Pubkey:", solver.publicKey.toBase58());
   log(`Fill rate: ${SOLVER_FILL_RATE_PCT}%  (set SOLVER_FILL_PCT env var to change)`);
@@ -241,26 +296,27 @@ async function main() {
       lastEventTime = Date.now();
       const intentKey = ev.intent.toBase58();
 
-      // Float fill rate — supports values like 99.991
-      const fillAmount = BigInt(Math.floor(Number(ev.amountIn.toString()) * (SOLVER_FILL_RATE_PCT / 100)));
-      if (fillAmount === BigInt(0)) return;
-
       let tokenOutMint: PublicKey;
-      let amtInHuman = ev.amountIn.toString();
-      let fillHuman  = fillAmount.toString();
+      let tokenInMintStr: string;
+      let tokenOutMintStr: string;
       try {
         const intentAcct = await program.account.intentAccount.fetch(ev.intent);
-        tokenOutMint = intentAcct.tokenOutMint;
-
-        const WSOL_MINT   = "So11111111111111111111111111111111111111112";
-        const tokenInDec  = intentAcct.tokenInMint.toBase58() === WSOL_MINT ? 9 : 6;
-        const tokenOutDec = intentAcct.tokenOutMint.toBase58() === WSOL_MINT ? 9 : 6;
-        amtInHuman = (Number(BigInt(ev.amountIn.toString())) / 10 ** tokenInDec).toFixed(4);
-        fillHuman  = (Number(fillAmount) / 10 ** tokenOutDec).toFixed(4);
+        tokenOutMint    = intentAcct.tokenOutMint;
+        tokenInMintStr  = intentAcct.tokenInMint.toBase58();
+        tokenOutMintStr = intentAcct.tokenOutMint.toBase58();
       } catch {
         log(`[${intentKey.slice(0, 8)}] could not fetch intent, skipping`);
         return;
       }
+
+      // Price-aware fill: accounts for decimal difference AND USD price ratio
+      const fillAmount = computeFillAmount(BigInt(ev.amountIn.toString()), tokenInMintStr, tokenOutMintStr, SOLVER_FILL_RATE_PCT);
+      if (fillAmount === BigInt(0)) return;
+
+      const inInfo  = MINT_INFO[tokenInMintStr]  ?? { decimals: 6, priceUsd: 1 };
+      const outInfo = MINT_INFO[tokenOutMintStr] ?? { decimals: 6, priceUsd: 1 };
+      const amtInHuman = (Number(ev.amountIn.toString()) / 10 ** inInfo.decimals).toFixed(4);
+      const fillHuman  = (Number(fillAmount) / 10 ** outInfo.decimals).toFixed(4);
 
       log(`[${intentKey.slice(0, 8)}] NEW INTENT → amountIn=${amtInHuman}  bidding=${fillHuman} (${SOLVER_FILL_RATE_PCT}%)`);
 

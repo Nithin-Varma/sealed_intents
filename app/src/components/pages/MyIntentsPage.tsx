@@ -43,9 +43,10 @@ function fmtTime(endTime: number, status: string): string {
   const diff = endTime - now;
   if (status === "open" && diff > 0) return `${diff}s left`;
   const ago = now - endTime;
-  if (ago < 60)   return `${ago}s ago`;
-  if (ago < 3600) return `${Math.floor(ago / 60)}m ago`;
-  return `${Math.floor(ago / 3600)}h ago`;
+  if (ago < 60)     return `${ago}s ago`;
+  if (ago < 3600)   return `${Math.floor(ago / 60)}m ago`;
+  if (ago < 86400)  return `${Math.floor(ago / 3600)}h ago`;
+  return `${Math.floor(ago / 86400)}d ago`;
 }
 
 /** Abbreviated PDA for the ID column: "7xKp...3mNq" */

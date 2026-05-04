@@ -24,8 +24,8 @@ export const TOKEN_B_MINT = DEVNET_MINTS.TUSDC_B; // tUSDC-B
 
 // Real devnet USDC/USDT — paste addresses here when you get them
 // Common devnet faucets: spl-token-faucet.com, solfaucet.com
-export const DEVNET_USDC_MINT = ""; // ← paste when available
-export const DEVNET_USDT_MINT = ""; // ← paste when available
+export const DEVNET_USDC_MINT = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"; // ← paste when available
+// export const DEVNET_USDT_MINT = ""; // ← paste when available
 
 export const DEVNET_TOKENS: DevnetToken[] = [
   {
@@ -53,6 +53,15 @@ export const DEVNET_TOKENS: DevnetToken[] = [
     decimals: 6,
     color:    "#22c55e",
     bg:       "#0a1f0f",
+    price:    1,
+  },
+  {
+    symbol:   "USDC",
+    name:     "USD Coin (Devnet)",
+    mint:     new PublicKey(DEVNET_USDC_MINT),
+    decimals: 6,
+    color:    "#2775CA",
+    bg:       "#0a1a2e",
     price:    1,
   },
   // Uncomment and fill in addresses once you have them:

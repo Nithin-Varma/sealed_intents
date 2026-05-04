@@ -678,7 +678,9 @@ pub struct RefundUser<'info> {
     pub caller: Signer<'info>, // anyone — keeper pays, tokens always return to intent.user
     /// CHECK: validated via has_one on intent.
     pub user: UncheckedAccount<'info>,
-    #[account(mut, has_one = user @ ErrorCode::Unauthorized, close = caller)]
+    // No close = caller here — keep the account alive so the frontend can display "Failed" status.
+    // Same rationale as ExecuteSwap: deleting immediately makes the intent vanish from the UI.
+    #[account(mut, has_one = user @ ErrorCode::Unauthorized)]
     pub intent: Account<'info, IntentAccount>,
     #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
     pub token_in_mint: Account<'info, Mint>,
