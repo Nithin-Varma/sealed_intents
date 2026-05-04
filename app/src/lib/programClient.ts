@@ -175,6 +175,72 @@ export async function fetchUserIntents(
   });
 }
 
+// ─── getSuggestedFill ─────────────────────────────────────────────────────────
+
+export interface FillSuggestion {
+  suggestion:      string | null; // human amount e.g. "9.68", null if no data
+  explanation:     string;
+  dataPoints:      number;        // how many intents informed the answer
+  confidence:      "high" | "medium" | "low" | "none";
+  routeDataPoints: number;        // same-route data points specifically
+}
+
+/**
+ * Fetches all executed intents, computes historical fill rates, then asks the
+ * AI agent (/api/suggest-fill) to recommend a min fill amount for this swap.
+ *
+ * Rate = fill_amount / amount_in — a dimensionless ratio that works across
+ * different token pairs, so global history is always useful as a fallback.
+ */
+export async function getSuggestedFill(
+  connection:     Connection,
+  tokenInMint:    string,
+  tokenOutMint:   string,
+  tokenInSymbol:  string,
+  tokenOutSymbol: string,
+  amountIn:       string,   // human-readable, e.g. "10"
+): Promise<FillSuggestion> {
+  // Fetch all intent accounts filtered by size (skips pre-refactor legacy accounts)
+  const provider = new AnchorProvider(
+    connection,
+    { publicKey: PublicKey.default, signTransaction: async tx => tx, signAllTransactions: async txs => txs },
+    { commitment: "confirmed" }
+  );
+  const program  = getProgram(provider);
+  const accounts = await (program.account as any).intentAccount.all([{ dataSize: INTENT_ACCOUNT_SIZE }]);
+
+  const routeRates:  number[] = [];
+  const globalRates: number[] = [];
+
+  for (const { account: a } of accounts) {
+    // Only use executed intents — these have a real fill_amount revealed by MPC
+    if (Object.keys(a.status)[0] !== "executed") continue;
+
+    const amtIn  = Number(BigInt(a.amountIn.toString()));
+    const fillAmt = Number(BigInt(a.fillAmount.toString()));
+    if (amtIn === 0 || fillAmt === 0) continue;
+
+    const rate = fillAmt / amtIn;
+    if (rate <= 0 || rate > 1.5) continue; // sanity guard
+
+    globalRates.push(rate);
+    if (a.tokenInMint.toBase58() === tokenInMint && a.tokenOutMint.toBase58() === tokenOutMint) {
+      routeRates.push(rate);
+    }
+  }
+
+  const res = await fetch("/api/suggest-fill", {
+    method:  "POST",
+    headers: { "Content-Type": "application/json" },
+    body:    JSON.stringify({ tokenInSymbol, tokenOutSymbol, amountIn, routeRates, globalRates }),
+  });
+
+  if (!res.ok) {
+    return { suggestion: null, explanation: "Analysis unavailable", dataPoints: 0, confidence: "none", routeDataPoints: 0 };
+  }
+  return res.json() as Promise<FillSuggestion>;
+}
+
 // ─── fetchAllIntents (for live feed) ─────────────────────────────────────────
 
 export async function fetchAllIntents(connection: Connection): Promise<OnChainIntent[]> {
