@@ -7,12 +7,10 @@
  *   globalRates — ratios for ALL executed intents across every pair
  *
  * Returns: { suggestion, explanation, suggestedRate, dataPoints, confidence, routeDataPoints }
- *   suggestion — human-readable suggested min fill (e.g. "9.68"), or null if no data
+ *   suggestion — human-readable suggested min fill (e.g. "499955"), or null if no data
  *
- * Note: No @solana/web3.js imports — Turbopack aliases "crypto" → "crypto-browserify"
- * for all environments, which breaks anything that calls randomBytes at module load.
- * The frontend fetches and processes intent data using Anchor (browser-safe), then
- * sends pre-computed rates here. This route only needs Anthropic SDK + Next.js.
+ * Design: The NUMBER is computed deterministically here (no LLM math).
+ *         Claude is only used to write the human-readable explanation.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -21,8 +19,8 @@ import Anthropic from "@anthropic-ai/sdk";
 interface SuggestFillRequest {
   tokenInSymbol:  string;
   tokenOutSymbol: string;
-  amountIn:       string;    // human-readable, e.g. "10.5"
-  routeRates:     number[];  // fill_amount/amount_in for same pair, e.g. [0.991, 0.989]
+  amountIn:       string;    // human-readable, e.g. "500000"
+  routeRates:     number[];  // fill_amount/amount_in for same pair, e.g. [0.99991, 0.99991]
   globalRates:    number[];  // same ratio for ALL executed intents
 }
 
@@ -56,83 +54,69 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const hasRouteData   = routeRates.length >= 1;
-    const routeMedianPct = routeRates.length > 0 ? (median(routeRates) * 100) : null;
-    const globalMedianPct = (median(globalRates) * 100);
+    const hasRouteData    = routeRates.length >= 1;
+    const relevantRates   = hasRouteData ? routeRates : globalRates;
+    const baseRate        = median(relevantRates); // e.g. 0.99991
 
-    // Describe recent trend (last 3 vs earlier)
-    let trendNote = "";
-    if (routeRates.length >= 4) {
-      const recent   = median(routeRates.slice(-3)) * 100;
-      const earlier  = median(routeRates.slice(0, -3)) * 100;
-      const delta    = recent - earlier;
-      trendNote = delta >  0.3 ? "trending up"
-               : delta < -0.3 ? "trending down"
-               : "stable";
-    }
+    // ── Compute suggestion deterministically (no LLM arithmetic) ────────────
+    // Apply a tiny safety buffer — smaller when we have more data:
+    //   5+ data points → 0.01% buffer  (high confidence in the rate)
+    //   2-4 data points → 0.05% buffer
+    //   1 data point    → 0.1%  buffer
+    const n = relevantRates.length;
+    const bufferPct = n >= 5 ? 0.0001 : n >= 2 ? 0.0005 : 0.001;
+    const adjustedRate    = Math.max(baseRate * (1 - bufferPct), 0.5); // floor 50%
+    const suggestedAmount = parseFloat(amountIn) * adjustedRate;
 
-    const prompt = `You are a DeFi pricing agent for a sealed-bid swap protocol on Solana.
-Your job: recommend a minimum fill rate (as a % of amount_in) that maximizes the chance of getting filled while protecting against slippage.
+    // Format: strip trailing zeros but keep up to 6 decimal places
+    const suggestion    = suggestedAmount.toFixed(6).replace(/\.?0+$/, "");
+    const ratePct       = adjustedRate * 100;
+    const baseRatePct   = baseRate * 100;
 
-Swap details:
-  Route:       ${tokenInSymbol} → ${tokenOutSymbol}
-  Amount in:   ${amountIn} ${tokenInSymbol}
+    // ── Confidence label ─────────────────────────────────────────────────────
+    const confidence = hasRouteData && routeRates.length >= 5 ? "high"
+                     : hasRouteData ? "medium"
+                     : "low";
 
-Historical fill rates (fill_amount ÷ amount_in, from real on-chain executed swaps):
-  Same-route swaps (${tokenInSymbol}→${tokenOutSymbol}): ${routeRates.length > 0 ? routeRates.map(r => (r * 100).toFixed(2) + "%").join(", ") : "none yet"}
-  Same-route median: ${routeMedianPct != null ? routeMedianPct.toFixed(2) + "%" : "N/A"}
-  ${trendNote ? "Recent trend: " + trendNote : ""}
+    // ── Ask Claude ONLY for a friendly one-liner explanation ─────────────────
+    const explainPrompt = `A user is swapping ${amountIn} ${tokenInSymbol} → ${tokenOutSymbol} on a sealed-bid DEX.
 
-  Global (all routes, ${globalRates.length} swaps): median ${globalMedianPct.toFixed(2)}%
-  Data confidence: ${hasRouteData && routeRates.length >= 5 ? "high" : hasRouteData ? "medium (few route swaps)" : "low (new route — using global)"}
+Historical fill data (${relevantRates.length} ${hasRouteData ? "same-route" : "cross-route"} swaps):
+  Median fill rate: ${baseRatePct.toFixed(3)}%
+  All rates: ${relevantRates.map(r => (r * 100).toFixed(3) + "%").join(", ")}
 
-Rules:
-- Apply exactly ~1% buffer below the relevant median (e.g. if median is 99%, suggest 98%)
-- If data is sparse (< 3 same-route swaps), apply slightly more buffer (~1.5% max)
-- If trend is down, add 0.5% extra buffer at most
-- Keep suggested_rate between 85 and 99.9
-- explanation must be under 80 characters, plain English, no technical jargon
-- Do NOT mention the buffer or percentages in the explanation — just describe what the data shows
+We are suggesting a min fill of ${suggestion} ${tokenOutSymbol} (${ratePct.toFixed(3)}% of input).
 
-Respond with ONLY a raw JSON object (no markdown, no code fences):
-{"suggested_rate": <number with 2 decimals>, "explanation": "<string under 80 chars>"}`;
+Write ONE sentence under 80 characters explaining this to the user. Rules:
+- Plain English, like texting a friend
+- No percentages, no math, no jargon
+- Mention they might actually get MORE (solvers compete)
+- Do NOT say "based on data" or "historically"
+Respond with ONLY the explanation string, no JSON, no quotes.`;
 
     const message = await anthropic.messages.create({
-      model:      "claude-haiku-4-5",
-      max_tokens: 150,
+      model:       "claude-haiku-4-5",
+      max_tokens:  100,
       temperature: 0,
-      system: "You are a JSON-only API. Always respond with a single raw JSON object. Never use markdown, code fences, or any text outside the JSON object.",
-      messages: [{ role: "user", content: prompt }],
+      system:      "You write a single short English sentence. No JSON. No quotes. Just the sentence.",
+      messages:    [{ role: "user", content: explainPrompt }],
     });
 
-    const rawText = message.content[0].type === "text" ? message.content[0].text.trim() : "{}";
-    // Strip markdown code fences if the model wraps the JSON despite instructions
-    const raw = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-    const parsed = JSON.parse(raw) as { suggested_rate: number; explanation: string };
-
-    // Compute the actual token amount from the suggested rate
-    const rate            = Math.min(Math.max(parsed.suggested_rate, 0), 100);
-    const suggestedAmount = (parseFloat(amountIn) * rate / 100);
-    // Format: show up to 6 decimals, strip trailing zeros
-    const suggestion = suggestedAmount.toFixed(6).replace(/\.?0+$/, "");
-
-    const dataPoints      = hasRouteData ? routeRates.length : globalRates.length;
-    const confidence      = hasRouteData && routeRates.length >= 5 ? "high"
-                          : hasRouteData ? "medium"
-                          : "low";
+    const explanation = message.content[0].type === "text"
+      ? message.content[0].text.trim().replace(/^["']|["']$/g, "")
+      : "Solvers bid blind — you may receive more than this";
 
     return NextResponse.json({
       suggestion,
-      explanation:     parsed.explanation,
-      suggestedRate:   rate,
-      dataPoints,
+      explanation,
+      suggestedRate:   ratePct,
+      dataPoints:      n,
       confidence,
       routeDataPoints: routeRates.length,
     });
 
   } catch (err: any) {
     console.error("[suggest-fill]", err);
-    // Return 200 so the frontend can handle it gracefully without throwing
     return NextResponse.json({
       suggestion:      null,
       explanation:     "AI analysis temporarily unavailable",

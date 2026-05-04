@@ -9,6 +9,7 @@ import { TOKENS, Token } from "@/lib/data";
 import { DEVNET_TOKENS, DevnetToken } from "@/lib/tokens";
 import { createIntent, getSuggestedFill, FillSuggestion } from "@/lib/programClient";
 import { useTokenBalances, fmtBal } from "@/lib/useTokenBalances";
+import { useTokenPrices, getTokenPrice } from "@/lib/useTokenPrices";
 
 interface SwapCardProps {
   connected: boolean;
@@ -171,6 +172,7 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
   const anchorWallet   = useAnchorWallet();
   const { setVisible } = useWalletModal();
   const balances       = useTokenBalances();
+  const livePrices     = useTokenPrices();
 
   // ── AI fill suggestion — debounced 700ms after amount/token changes ──────────
   useEffect(() => {
@@ -211,8 +213,13 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
 
   const calc = (v: string, ft: Token, tt: Token) => {
     if (!v || isNaN(Number(v))) { setToAmt(""); return; }
-    setToAmt(((parseFloat(v) * ft.price) / tt.price).toFixed(4));
+    const fromPrice = getTokenPrice(livePrices, ft.symbol);
+    const toPrice   = getTokenPrice(livePrices, tt.symbol);
+    setToAmt(((parseFloat(v) * fromPrice) / toPrice).toFixed(4));
   };
+
+  // Recalculate estimated output whenever live prices refresh
+  useEffect(() => { if (fromAmt) calc(fromAmt, fromDisplay, toDisplay); }, [livePrices]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleFrom = (v: string) => { setFromAmt(v); calc(v, fromDisplay, toDisplay); };
 

@@ -9,6 +9,8 @@ import {
   TOKEN_PROGRAM_ID,
   ASSOCIATED_TOKEN_PROGRAM_ID,
   getAssociatedTokenAddressSync,
+  createAssociatedTokenAccountIdempotentInstruction,
+  createSyncNativeInstruction,
 } from "@solana/spl-token";
 import type { AnchorWallet } from "@solana/wallet-adapter-react";
 
@@ -93,9 +95,21 @@ export async function createIntent(params: CreateIntentParams): Promise<CreateIn
   const { userPubkey, minFillNonce, encMinFill } = await encryptMinFill(minFillBigInt);
 
   // ── PDAs ──
-  const intentPDA  = deriveIntentPDA(user, intentNonce);
-  const vaultPDA   = deriveVaultPDA(intentPDA);
+  const intentPDA   = deriveIntentPDA(user, intentNonce);
+  const vaultPDA    = deriveVaultPDA(intentPDA);
   const userTokenIn = getAssociatedTokenAddressSync(fromToken.mint, user);
+
+  // ── WSOL wrapping (SOL input only) ──────────────────────────────────────────
+  // Native SOL must be wrapped into WSOL before it can be used as a token.
+  // We bundle the wrap instructions as preInstructions so the user signs once.
+  //   1. createATA (idempotent — no-op if already exists)
+  //   2. transfer native SOL lamports into the WSOL ATA
+  //   3. syncNative — tells the token program the new WSOL balance
+  const wrapInstructions = fromToken.symbol === "SOL" ? [
+    createAssociatedTokenAccountIdempotentInstruction(user, userTokenIn, user, fromToken.mint),
+    SystemProgram.transfer({ fromPubkey: user, toPubkey: userTokenIn, lamports: amountInBigInt }),
+    createSyncNativeInstruction(userTokenIn),
+  ] : [];
 
   // ── send tx ──
   const signature = await program.methods
@@ -118,6 +132,7 @@ export async function createIntent(params: CreateIntentParams): Promise<CreateIn
       associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
       systemProgram:          SystemProgram.programId,
     } as any)
+    .preInstructions(wrapInstructions)
     .rpc({ commitment: "confirmed" });
 
   return { signature, intentPDA: intentPDA.toBase58() };
