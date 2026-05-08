@@ -9,7 +9,15 @@
 import { useEffect, useState, useCallback } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { PublicKey } from "@solana/web3.js";
-import { DEVNET_TOKENS } from "./tokens";
+import { DEVNET_TOKENS, UMBRA_SHIELDABLE_TOKENS } from "./tokens";
+
+// Unified list for balance lookups (deduped by mint)
+const ALL_TRACKED_TOKENS = [
+  ...DEVNET_TOKENS,
+  ...UMBRA_SHIELDABLE_TOKENS.filter(
+    (u) => !DEVNET_TOKENS.some((d) => d.mint.toBase58() === u.mint.toBase58()),
+  ),
+];
 
 // SPL Token program ID (same on all clusters)
 const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
@@ -62,12 +70,12 @@ export function useTokenBalances(): Balances {
         if (!info) continue;
         const mint: string         = info.mint;
         const uiAmount: string     = info.tokenAmount?.uiAmountString ?? "0";
-        const token = DEVNET_TOKENS.find((t) => t.mint.toBase58() === mint);
+        const token = ALL_TRACKED_TOKENS.find((t) => t.mint.toBase58() === mint);
         if (token) result[token.symbol] = uiAmount;
       }
 
       // Zero-fill any token whose ATA doesn't exist yet
-      for (const t of DEVNET_TOKENS) {
+      for (const t of ALL_TRACKED_TOKENS) {
         if (!(t.symbol in result)) result[t.symbol] = "0";
       }
 

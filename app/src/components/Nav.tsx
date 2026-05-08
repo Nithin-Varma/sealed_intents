@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { id: "home",    label: "Home",       href: "/" },
   { id: "swap",    label: "Swap",       href: "/swap" },
   { id: "intents", label: "My Intents", href: "/my-intents" },
+  { id: "privacy", label: "Private [Umbra]",  href: "/privacy" },
   // Live Auction hidden — re-enable once fetchAllIntents has dedicated RPC
   // { id: "auction", label: "Live Auction", href: "/auction" },
 ];
