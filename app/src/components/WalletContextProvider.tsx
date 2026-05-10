@@ -46,6 +46,7 @@ import {
   NekoWalletAdapter,
 } from "@solana/wallet-adapter-wallets";
 import { clusterApiUrl } from "@solana/web3.js";
+import { UmbraProvider } from "@/lib/useUmbra";
 
 // Wallet adapter modal styles — overridden in globals.css
 import "@solana/wallet-adapter-react-ui/styles.css";
@@ -105,7 +106,10 @@ export default function WalletContextProvider({ children }: { children: React.Re
   return (
     <ConnectionProvider endpoint={DEVNET_RPC}>
       <WalletProvider wallets={wallets} autoConnect>
-        <WalletModalProvider>{children}</WalletModalProvider>
+        <WalletModalProvider>
+          {/* UmbraProvider lives here so it persists across page navigation */}
+          <UmbraProvider>{children}</UmbraProvider>
+        </WalletModalProvider>
       </WalletProvider>
     </ConnectionProvider>
   );

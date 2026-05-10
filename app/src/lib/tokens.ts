@@ -22,10 +22,45 @@ export const WSOL_MINT   = "So11111111111111111111111111111111111111112";
 export const TOKEN_A_MINT = DEVNET_MINTS.TUSDC_A; // tUSDC-A
 export const TOKEN_B_MINT = DEVNET_MINTS.TUSDC_B; // tUSDC-B
 
-// Real devnet USDC/USDT — paste addresses here when you get them
-// Common devnet faucets: spl-token-faucet.com, solfaucet.com
-export const DEVNET_USDC_MINT = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU"; // ← paste when available
-// export const DEVNET_USDT_MINT = ""; // ← paste when available
+// Real devnet USDC/USDT
+export const DEVNET_USDC_MINT = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+
+// ─── Umbra-initialized mints (devnet) ─────────────────────────────────────────
+// Only these mints have their X25519 encryption key registered on the Umbra devnet program.
+// Get test tokens from: https://faucet.umbraprivacy.com/
+export const UMBRA_DUSDC_MINT = "4oG4sjmopf5MzvTHLE8rpVJ2uyczxfsw2K84SUTpNDx7"; // dUSDC
+export const UMBRA_DUSDT_MINT = "DXQwBNGgyQ2BzGWxEriJPVmXYFQBsQbXvfvfSNTaJkL6"; // dUSDT
+
+/** Tokens that can actually be shielded into Umbra ETAs on devnet */
+export const UMBRA_SHIELDABLE_TOKENS: DevnetToken[] = [
+  {
+    symbol:   "SOL",
+    name:     "Wrapped SOL (Devnet)",
+    mint:     new PublicKey(WSOL_MINT),
+    decimals: 9,
+    color:    "#9945FF",
+    bg:       "#1a0d33",
+    price:    158.4,
+  },
+  {
+    symbol:   "dUSDC",
+    name:     "Dummy USDC (Umbra devnet)",
+    mint:     new PublicKey(UMBRA_DUSDC_MINT),
+    decimals: 6,
+    color:    "#2775CA",
+    bg:       "#0a1a2e",
+    price:    1,
+  },
+  {
+    symbol:   "dUSDT",
+    name:     "Dummy USDT (Umbra devnet)",
+    mint:     new PublicKey(UMBRA_DUSDT_MINT),
+    decimals: 6,
+    color:    "#26A17B",
+    bg:       "#0a1a14",
+    price:    1,
+  },
+];
 
 export const DEVNET_TOKENS: DevnetToken[] = [
   {
@@ -64,25 +99,24 @@ export const DEVNET_TOKENS: DevnetToken[] = [
     bg:       "#0a1a2e",
     price:    1,
   },
-  // Uncomment and fill in addresses once you have them:
-  // {
-  //   symbol:   "USDC",
-  //   name:     "USD Coin (Devnet)",
-  //   mint:     new PublicKey(DEVNET_USDC_MINT),
-  //   decimals: 6,
-  //   color:    "#2775CA",
-  //   bg:       "#0a1a2e",
-  //   price:    1,
-  // },
-  // {
-  //   symbol:   "USDT",
-  //   name:     "Tether USD (Devnet)",
-  //   mint:     new PublicKey(DEVNET_USDT_MINT),
-  //   decimals: 6,
-  //   color:    "#26A17B",
-  //   bg:       "#0a1a14",
-  //   price:    1,
-  // },
+  {
+    symbol:   "dUSDC",
+    name:     "Dummy USDC (Umbra devnet)",
+    mint:     new PublicKey(UMBRA_DUSDC_MINT),
+    decimals: 6,
+    color:    "#2775CA",
+    bg:       "#0a1a2e",
+    price:    1,
+  },
+  {
+    symbol:   "dUSDT",
+    name:     "Dummy USDT (Umbra devnet)",
+    mint:     new PublicKey(UMBRA_DUSDT_MINT),
+    decimals: 6,
+    color:    "#26A17B",
+    bg:       "#0a1a14",
+    price:    1,
+  },
 ];
 
 // ─── helpers ─────────────────────────────────────────────────────────────────

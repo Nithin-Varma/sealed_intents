@@ -11,9 +11,12 @@ const COMP_DEF_OFFSET_DETERMINE_WINNER: u32 = comp_def_offset("determine_winner"
 const EXECUTION_WINDOW: i64 = 3600; // 1 hour for winner to execute after MPC reveals them
 const NO_WINNING_BID_INDEX: u8 = u8::MAX;
 
-// enc_min_fill starts at byte 148 of IntentAccount (including 8-byte discriminator).
+// enc_min_fill starts at byte 180 of IntentAccount (including 8-byte discriminator).
+// Layout: discriminator(8)+bump(1)+user(32)+recipient(32)+amount_in(8)+end_time(8)+
+//         bid_count(1)+status(1)+winner(32)+winning_bid_index(1)+fill_amount(8)+
+//         user_pubkey(32)+min_fill_nonce(16) = 180
 // This offset is hardcoded into the ArgBuilder so it must never move.
-const ENC_MIN_FILL_OFFSET: u32 = 148;
+const ENC_MIN_FILL_OFFSET: u32 = 180;
 
 // enc_solver_lo, enc_solver_hi, enc_fill_amount are 3 × 32 bytes starting at byte 122 of BidAccount.
 const BID_ENC_OFFSET: u32 = 122;
@@ -54,6 +57,7 @@ pub mod sealed_bid_auction {
         nonce: u64,             // Random u64 from client — makes intent PDA unique per swap
         amount_in: u64,
         duration: i64,
+        recipient: Pubkey,      // Where token_out lands — user's wallet or Umbra derived address
         user_pubkey: [u8; 32],  // X25519 ephemeral pubkey for min_fill ECDH
         min_fill_nonce: u128,   // Rescue cipher nonce
         enc_min_fill: [u8; 32], // Rescue-encrypted minimum fill amount
@@ -65,6 +69,7 @@ pub mod sealed_bid_auction {
         intent.bump = ctx.bumps.intent;
         intent.nonce = nonce;
         intent.user = ctx.accounts.user.key();
+        intent.recipient = recipient;
         intent.token_in_mint = ctx.accounts.token_in_mint.key();
         intent.token_out_mint = ctx.accounts.token_out_mint.key();
         intent.amount_in = amount_in;
@@ -377,6 +382,7 @@ pub mod sealed_bid_auction {
         emit!(SwapExecutedEvent {
             intent: ctx.accounts.intent.key(),
             winner: ctx.accounts.winner.key(),
+            recipient: ctx.accounts.recipient.key(),
             amount_in,
             fill_amount,
         });
@@ -456,7 +462,8 @@ pub mod sealed_bid_auction {
 #[derive(InitSpace)]
 pub struct IntentAccount {
     pub bump: u8,
-    pub user: Pubkey,         // wallet address — owner, token recipient, PDA seed
+    pub user: Pubkey,         // wallet address — owner and PDA seed
+    pub recipient: Pubkey,    // token_out destination — user's wallet or Umbra derived address
     pub amount_in: u64,
     pub end_time: i64,
     pub bid_count: u8,
@@ -466,7 +473,7 @@ pub struct IntentAccount {
     pub fill_amount: u64,
     pub user_pubkey: [u8; 32],  // X25519 ephemeral key used to encrypt min_fill
     pub min_fill_nonce: u128,
-    pub enc_min_fill: [u8; 32], // ← must stay at byte offset 148 (ENC_MIN_FILL_OFFSET)
+    pub enc_min_fill: [u8; 32], // ← must stay at byte offset 180 (ENC_MIN_FILL_OFFSET)
     pub token_in_mint: Pubkey,
     pub token_out_mint: Pubkey,
     pub execution_deadline: i64,
@@ -628,6 +635,9 @@ pub struct ExecuteSwap<'info> {
     pub intent: Account<'info, IntentAccount>,
     /// CHECK: validated via has_one on intent.
     pub user: UncheckedAccount<'info>,
+    /// CHECK: must match intent.recipient — token_out lands here (main wallet or Umbra derived address).
+    #[account(constraint = recipient.key() == intent.recipient @ ErrorCode::Unauthorized)]
+    pub recipient: UncheckedAccount<'info>,
     #[account(constraint = token_in_mint.key() == intent.token_in_mint @ ErrorCode::Unauthorized)]
     pub token_in_mint: Account<'info, Mint>,
     #[account(constraint = token_out_mint.key() == intent.token_out_mint @ ErrorCode::Unauthorized)]
@@ -658,13 +668,14 @@ pub struct ExecuteSwap<'info> {
         associated_token::authority = winner,
     )]
     pub winner_token_out: Account<'info, TokenAccount>,
+    // token_out destination ATA — owned by intent.recipient (main wallet or Umbra derived address).
     // Solver must pre-create this ATA before calling execute_swap (via getOrCreateAssociatedTokenAccount).
     // Removed init_if_needed to avoid BPF stack overflow — combined with the other complex
     // account constraints, init_if_needed's generated validation code exceeded the 4KB frame limit.
     #[account(
         mut,
         associated_token::mint = token_out_mint,
-        associated_token::authority = user,
+        associated_token::authority = recipient,
     )]
     pub user_token_out: Account<'info, TokenAccount>,
     pub token_program: Program<'info, Token>,
@@ -762,6 +773,7 @@ pub struct ComputationAbortedEvent {
 pub struct SwapExecutedEvent {
     pub intent: Pubkey,
     pub winner: Pubkey,
+    pub recipient: Pubkey,
     pub amount_in: u64,
     pub fill_amount: u64,
 }

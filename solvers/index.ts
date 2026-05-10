@@ -23,10 +23,9 @@ import { SealedBidAuction } from "../intents/target/types/sealed_bid_auction";
 
 const POLL_INTERVAL_MS = 10_000;
 
-// On-chain byte size of an IntentAccount with the bidders field (discriminator included).
-// Old accounts from before the solver-keyed PDA refactor are 261 bytes and cannot be
-// decoded with the new IDL — filter them out by size so .all() never throws.
-const INTENT_ACCOUNT_SIZE = 585;
+// On-chain byte size of an IntentAccount after adding the recipient field (+32 bytes for Pubkey).
+// Old accounts (585 bytes) cannot be decoded with the new IDL — filter by size to skip them.
+const INTENT_ACCOUNT_SIZE = 617;
 
 function log(...args: unknown[]) {
   console.log(new Date().toISOString(), "[keeper]", ...args);

@@ -6,6 +6,7 @@ import Nav from "./Nav";
 import HomePage from "./pages/HomePage";
 import SwapPage from "./pages/SwapPage";
 import MyIntentsPage from "./pages/MyIntentsPage";
+import PrivacyPage from "./pages/PrivacyPage";
 // AuctionPage hidden from nav until we have a rate-limit-safe RPC
 // import AuctionPage from "./pages/AuctionPage";
 
@@ -13,12 +14,14 @@ const PATH_TO_PAGE: Record<string, string> = {
   "/":            "home",
   "/swap":        "swap",
   "/my-intents":  "intents",
+  "/privacy":     "privacy",
 };
 
 const PAGE_TO_PATH: Record<string, string> = {
   home:    "/",
   swap:    "/swap",
   intents: "/my-intents",
+  privacy: "/privacy",
 };
 
 export default function AppShell() {
@@ -37,6 +40,7 @@ export default function AppShell() {
     switch (page) {
       case "swap":    return <SwapPage connected={connected} setPage={setPage} />;
       case "intents": return <MyIntentsPage />;
+      case "privacy": return <PrivacyPage />;
       default:        return <HomePage setPage={setPage} connected={connected} />;
     }
   };

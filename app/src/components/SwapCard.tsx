@@ -3,6 +3,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useConnection, useAnchorWallet } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
+import { PublicKey } from "@solana/web3.js";
 import { ILock, IShield, IArrow } from "./Icons";
 import TokenSelector from "./TokenSelector";
 import { TOKENS, Token } from "@/lib/data";
@@ -10,6 +11,7 @@ import { DEVNET_TOKENS, DevnetToken } from "@/lib/tokens";
 import { createIntent, getSuggestedFill, FillSuggestion } from "@/lib/programClient";
 import { useTokenBalances, fmtBal } from "@/lib/useTokenBalances";
 import { useTokenPrices, getTokenPrice } from "@/lib/useTokenPrices";
+import { useUmbra } from "@/lib/useUmbra";
 
 interface SwapCardProps {
   connected: boolean;
@@ -153,19 +155,30 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
   const fromDisplay = TOKENS.find((t) => t.symbol === fromDev.symbol) ?? TOKENS[0];
   const toDisplay   = TOKENS.find((t) => t.symbol === toDev.symbol)   ?? TOKENS[1];
 
-  const [fromAmt, setFromAmt] = useState("");
-  const [toAmt,   setToAmt]   = useState("");
-  const [minFill, setMinFill] = useState("");
-  const [window_, setWindow_] = useState("30s");
-  const [rot,     setRot]     = useState(0);
-  const [focFrom, setFocFrom] = useState(false);
+  const [fromAmt,    setFromAmt]    = useState("");
+  const [toAmt,      setToAmt]      = useState("");
+  const [minFill,    setMinFill]    = useState("");
+  const [window_,    setWindow_]    = useState("30s");
+  const [rot,        setRot]        = useState(0);
+  const [focFrom,    setFocFrom]    = useState(false);
+  const [privateMode, setPrivateMode] = useState(false);
 
   const [txState, setTxState] = useState<TxState>("idle");
   const [txSig,   setTxSig]   = useState<string | null>(null);
   const [errMsg,  setErrMsg]  = useState<string | null>(null);
 
-  const [suggestion,    setSuggestion]    = useState<FillSuggestion | null>(null);
-  const [suggLoading,   setSuggLoading]   = useState(false);
+  // When user clicks toggle while Umbra not ready, remember they want private mode on
+  const pendingPrivateRef = useRef(false);
+
+  // Auto-shield: after a private intent is submitted, watch for solver payout and shield it
+  const [autoShieldState, setAutoShieldState] = useState<"idle" | "watching" | "shielding" | "done">("idle");
+  const autoShieldMintRef  = useRef<string | null>(null);      // token we're waiting for
+  const autoShieldDecRef   = useRef<number>(6);                 // decimals
+  const autoShieldBaseline = useRef<bigint>(0n);                // balance before intent (to detect new tokens)
+  const autoShieldTimer    = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const [suggestion,  setSuggestion]  = useState<FillSuggestion | null>(null);
+  const [suggLoading, setSuggLoading] = useState(false);
   const suggTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { connection } = useConnection();
@@ -173,6 +186,67 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
   const { setVisible } = useWalletModal();
   const balances       = useTokenBalances();
   const livePrices     = useTokenPrices();
+  const {
+    status: umbraStatus,
+    umbraAddress,
+    init: umbraInit,
+    derivedBalances,
+    refreshDerived,
+    shieldFromSwap,
+    isShielding: umbraShielding,
+  } = useUmbra();
+
+  const umbraReady   = umbraStatus === "ready" && !!umbraAddress;
+  const umbraActive  = privateMode && umbraReady;
+
+  // Auto-enable private mode once Umbra finishes initializing (single-click flow)
+  useEffect(() => {
+    if (umbraStatus === "ready" && pendingPrivateRef.current) {
+      pendingPrivateRef.current = false;
+      setPrivateMode(true);
+    }
+  }, [umbraStatus]);
+
+  // Auto-shield: poll derived ATA every 6s, shield immediately when tokens arrive
+  useEffect(() => {
+    if (autoShieldState !== "watching") return;
+    const mint = autoShieldMintRef.current;
+    if (!mint) return;
+
+    autoShieldTimer.current = setInterval(async () => {
+      await refreshDerived();
+      const entry = derivedBalances.find(b => b.mint === mint);
+      const newBal = entry?.raw ?? 0n;
+      if (newBal > autoShieldBaseline.current) {
+        // New tokens arrived from solver — shield immediately
+        clearInterval(autoShieldTimer.current!);
+        autoShieldTimer.current = null;
+        setAutoShieldState("shielding");
+        try {
+          const delta = newBal - autoShieldBaseline.current;
+          await shieldFromSwap(mint, autoShieldDecRef.current, delta);
+          setAutoShieldState("done");
+          setTimeout(() => setAutoShieldState("idle"), 5000);
+        } catch (e) {
+          console.error("[SwapCard] auto-shield failed:", e);
+          setAutoShieldState("idle");
+        }
+      }
+    }, 6_000);
+
+    // Stop watching after 15 minutes (auction timeout)
+    const timeout = setTimeout(() => {
+      clearInterval(autoShieldTimer.current!);
+      autoShieldTimer.current = null;
+      setAutoShieldState("idle");
+    }, 15 * 60 * 1000);
+
+    return () => {
+      clearInterval(autoShieldTimer.current!);
+      clearTimeout(timeout);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoShieldState]);
 
   // ── AI fill suggestion — debounced 700ms after amount/token changes ──────────
   useEffect(() => {
@@ -253,6 +327,12 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
 
     try {
       setTxState("signing");
+
+      // In private mode, token_out goes to Umbra derived address instead of main wallet
+      const recipient = umbraActive && umbraAddress
+        ? new PublicKey(umbraAddress)
+        : undefined;
+
       const result = await createIntent({
         connection,
         wallet:    anchorWallet,
@@ -261,11 +341,22 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
         amountIn:  fromAmt,
         minFill,
         windowKey: window_,
+        recipient,
       });
 
       setTxState("confirming");
       setTxSig(result.signature);
       setTxState("done");
+
+      // Private mode: start auto-shield monitor for incoming solver payout
+      if (umbraActive) {
+        const outMint = toDev.mint.toBase58();
+        const baseline = derivedBalances.find(b => b.mint === outMint)?.raw ?? 0n;
+        autoShieldMintRef.current  = outMint;
+        autoShieldDecRef.current   = toDev.decimals;
+        autoShieldBaseline.current = baseline;
+        setAutoShieldState("watching");
+      }
 
       setTimeout(() => { setTxState("idle"); setPage("intents"); }, 1800);
     } catch (e: any) {
@@ -280,7 +371,7 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
         setTimeout(() => setTxState("idle"), 3000);
       }
     }
-  }, [connected, anchorWallet, fromAmt, minFill, txState, connection, fromDev, toDev, window_, setVisible, setPage]);
+  }, [connected, anchorWallet, fromAmt, minFill, txState, connection, fromDev, toDev, window_, umbraActive, umbraAddress, setVisible, setPage]);
 
   const busy     = txState !== "idle" && txState !== "done" && txState !== "error";
   const ready    = Boolean(fromAmt && minFill);
@@ -296,20 +387,81 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: compact ? 16 : 18 }}>
           <span style={{ fontWeight: 700, fontSize: compact ? 14 : 15, color: "#f1f5f9" }}>Swap</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <div style={{ display: "flex", gap: compact ? 4 : 5 }}>
-              {["15s", "30s", "60s"].map((w) => (
-                <button key={w} onClick={() => setWindow_(w)} style={{ padding: compact ? "3px 9px" : "4px 10px", borderRadius: compact ? 6 : 7, fontSize: compact ? 11 : 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "Inter, sans-serif", border: window_ === w ? "1px solid rgba(124,58,237,.55)" : "1px solid rgba(255,255,255,.06)", background: window_ === w ? "rgba(124,58,237,.18)" : "transparent", color: window_ === w ? "#c4b5fd" : "#475569", transition: "all .15s" }}>
-                  {w}
-                </button>
-              ))}
+          <div style={{ display: "flex", alignItems: "center", gap: compact ? 7 : 9 }}>
+
+            {/* Private toggle switch */}
+            <div
+              title={!umbraReady ? "Set up Umbra first (Privacy page)" : umbraActive ? "Disable private output" : "Enable private output"}
+              onClick={() => {
+                if (!umbraReady) {
+                  pendingPrivateRef.current = true;
+                  umbraInit();
+                  return;
+                }
+                setPrivateMode((p) => !p);
+              }}
+              style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}
+            >
+              <span style={{ fontSize: compact ? 10 : 10.5, fontWeight: 600, color: umbraActive ? "#34d399" : "#475569", transition: "color .2s" }}>
+                Private
+              </span>
+              {/* Track */}
+              <div style={{
+                width: 36, height: 20, borderRadius: 10, position: "relative",
+                background: umbraActive ? "#10b981" : "rgba(255,255,255,.1)",
+                border: `1px solid ${umbraActive ? "rgba(16,185,129,.6)" : "rgba(255,255,255,.1)"}`,
+                transition: "background .2s, border-color .2s", flexShrink: 0,
+              }}>
+                {/* Knob */}
+                <div style={{
+                  position: "absolute", top: 2,
+                  left: umbraActive ? 16 : 2,
+                  width: 14, height: 14, borderRadius: "50%",
+                  background: "#fff",
+                  boxShadow: "0 1px 3px rgba(0,0,0,.4)",
+                  transition: "left .2s",
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  fontSize: 7,
+                }}>
+                  {umbraActive ? "🔒" : ""}
+                </div>
+              </div>
             </div>
+
             <div style={{ display: "flex", alignItems: "center", gap: 5, background: "rgba(124,58,237,.1)", border: "1px solid rgba(124,58,237,.25)", borderRadius: compact ? 7 : 8, padding: compact ? "3px 8px" : "4px 9px" }}>
               <ILock s={compact ? 10 : 11} c="#a78bfa" />
               <span style={{ fontSize: compact ? 10.5 : 11, fontWeight: 600, color: "#a78bfa" }}>Sealed</span>
             </div>
           </div>
         </div>
+
+        {/* Private mode banner */}
+        {umbraActive && (
+          <div style={{ marginBottom: compact ? 12 : 14, padding: "10px 13px", borderRadius: 11, background: "rgba(16,185,129,.07)", border: "1px solid rgba(16,185,129,.2)", display: "flex", alignItems: "flex-start", gap: 9 }}>
+            <span style={{ fontSize: 15, flexShrink: 0 }}>🔒</span>
+            <div>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: "#34d399", marginBottom: 3 }}>Private Output Enabled</div>
+              <div style={{ fontSize: 11, color: "#64748b", lineHeight: 1.5 }}>
+                Token output goes directly to your Umbra private account —
+                your main wallet never receives it.
+                <span style={{ color: "#475569" }}> ({umbraAddress?.slice(0,6)}…{umbraAddress?.slice(-4)})</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Prompt to set up Umbra if not ready */}
+        {privateMode && !umbraReady && (
+          <div style={{ marginBottom: compact ? 12 : 14, padding: "10px 13px", borderRadius: 11, background: "rgba(245,158,11,.07)", border: "1px solid rgba(245,158,11,.2)", display: "flex", alignItems: "center", gap: 9 }}>
+            <span style={{ fontSize: 15, flexShrink: 0 }}>⚠</span>
+            <div style={{ fontSize: 11, color: "#94a3b8", lineHeight: 1.5 }}>
+              Private output requires Umbra setup.{" "}
+              <button onClick={() => setPage("privacy")} style={{ background: "none", border: "none", color: "#f59e0b", cursor: "pointer", fontWeight: 600, fontSize: 11, padding: 0, textDecoration: "underline" }}>
+                Set up now →
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* From */}
         <div style={{ background: "rgba(6,9,18,.7)", border: `1px solid ${focFrom ? "rgba(124,58,237,.55)" : "rgba(255,255,255,.06)"}`, borderRadius: compact ? 13 : 14, padding: compact ? "13px 14px" : "14px 16px", transition: "border-color .25s" }}>
@@ -364,10 +516,34 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
         </div>
 
         {/* Arcium badge */}
-        <div style={{ display: "flex", alignItems: "center", gap: compact ? 5 : 8, padding: compact ? "8px 11px" : "9px 12px", background: "rgba(6,182,212,.04)", border: "1px solid rgba(6,182,212,.12)", borderRadius: compact ? 9 : 10, margin: compact ? "10px 0 12px" : "12px 0 14px" }}>
-          <IShield s={compact ? 13 : 15} c="#38bdf8" />
-          <span style={{ fontSize: compact ? 11 : 11.5, color: "#94a3b8" }}>Protected by <span style={{ color: "#38bdf8", fontWeight: 600 }}>Arcium MPC</span> · Zero MEV · Private fills</span>
+        <div style={{ display: "flex", alignItems: "center", gap: compact ? 5 : 8, padding: compact ? "8px 11px" : "9px 12px", background: umbraActive ? "rgba(16,185,129,.04)" : "rgba(6,182,212,.04)", border: `1px solid ${umbraActive ? "rgba(16,185,129,.15)" : "rgba(6,182,212,.12)"}`, borderRadius: compact ? 9 : 10, margin: compact ? "10px 0 12px" : "12px 0 14px", transition: "all .2s" }}>
+          <IShield s={compact ? 13 : 15} c={umbraActive ? "#34d399" : "#38bdf8"} />
+          <span style={{ fontSize: compact ? 11 : 11.5, color: "#94a3b8" }}>
+            {umbraActive
+              ? <>Protected by <span style={{ color: "#34d399", fontWeight: 600 }}>Arcium MPC</span> · <span style={{ color: "#34d399", fontWeight: 600 }}>Umbra Privacy</span> · Output shielded</>
+              : <>Protected by <span style={{ color: "#38bdf8", fontWeight: 600 }}>Arcium MPC</span> · Zero MEV · Private fills</>
+            }
+          </span>
         </div>
+
+        {/* Auto-shield status banner */}
+        {autoShieldState === "watching" && (
+          <div style={{ marginBottom: 10, padding: "9px 12px", background: "rgba(16,185,129,.07)", border: "1px solid rgba(16,185,129,.2)", borderRadius: 10, fontSize: 11.5, color: "#6ee7b7", display: "flex", alignItems: "center", gap: 8 }}>
+            <span className="spin" style={{ display: "inline-block", width: 10, height: 10, border: "2px solid rgba(16,185,129,.2)", borderTopColor: "#10b981", borderRadius: "50%", flexShrink: 0 }} />
+            <span>Watching for solver payout… will auto-shield to ETA when received 🔒</span>
+          </div>
+        )}
+        {autoShieldState === "shielding" && (
+          <div style={{ marginBottom: 10, padding: "9px 12px", background: "rgba(167,139,250,.08)", border: "1px solid rgba(167,139,250,.25)", borderRadius: 10, fontSize: 11.5, color: "#c4b5fd", display: "flex", alignItems: "center", gap: 8 }}>
+            <span className="spin" style={{ display: "inline-block", width: 10, height: 10, border: "2px solid rgba(167,139,250,.2)", borderTopColor: "#a78bfa", borderRadius: "50%", flexShrink: 0 }} />
+            <span>Tokens received! Auto-shielding to ETA via Arcium MPC…</span>
+          </div>
+        )}
+        {autoShieldState === "done" && (
+          <div style={{ marginBottom: 10, padding: "9px 12px", background: "rgba(16,185,129,.08)", border: "1px solid rgba(16,185,129,.2)", borderRadius: 10, fontSize: 11.5, color: "#6ee7b7" }}>
+            🔒 Tokens auto-shielded to ETA — balance is now private!
+          </div>
+        )}
 
         {/* Error */}
         {errMsg && (
