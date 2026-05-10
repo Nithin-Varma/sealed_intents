@@ -37,6 +37,7 @@ import {
   PublicKey,
   Transaction,
   SystemProgram,
+  Keypair,
 } from "@solana/web3.js";
 import {
   createTransferCheckedInstruction,
@@ -85,7 +86,10 @@ export async function createUmbraSignerFromWallet(
   fullKey.set(seed,      0);
   fullKey.set(publicKey, 32);
 
-  return createSignerFromPrivateKeyBytes(fullKey);
+  const signer  = await createSignerFromPrivateKeyBytes(fullKey);
+  // Also create a web3.js Keypair (from the same seed) for signing legacy SPL transactions
+  const keypair = Keypair.fromSeed(seed);
+  return { signer, keypair };
 }
 
 // ─── client factory ──────────────────────────────────────────────────────────
@@ -93,7 +97,7 @@ export async function createUmbraSignerFromWallet(
 export async function createUmbraClient(
   signMessage: (msg: Uint8Array) => Promise<Uint8Array>,
 ) {
-  const signer = await createUmbraSignerFromWallet(signMessage);
+  const { signer, keypair } = await createUmbraSignerFromWallet(signMessage);
   const client = await getUmbraClient({
     signer,
     network:             UMBRA_NETWORK,
@@ -101,7 +105,7 @@ export async function createUmbraClient(
     rpcSubscriptionsUrl: UMBRA_RPC_WS,
     indexerApiEndpoint:  UMBRA_INDEXER,
   });
-  return { client, signer };
+  return { client, signer, keypair };
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -190,6 +194,7 @@ export async function umbraShield(
   amount:       bigint,
   wallet:       AnchorWallet,
   connection:   Connection,
+  onStep?:      (step: string) => void,
 ) {
   const mintPk     = new PublicKey(mint);
   const walletPk   = wallet.publicKey;
@@ -240,26 +245,136 @@ export async function umbraShield(
   const tx = new Transaction({ recentBlockhash: blockhash, feePayer: walletPk });
   ixs.forEach((ix) => tx.add(ix));
 
+  console.log("[umbra] shield step 1 — signing with main wallet…");
   const signed = await wallet.signTransaction(tx);
+  console.log("[umbra] shield step 1 — broadcasting transfer tx…");
   const sig    = await connection.sendRawTransaction(signed.serialize());
+  console.log("[umbra] shield step 1 — confirming…", sig);
   await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
-  console.log("[umbra] shield step 1 done — transferred to derived ATA:", sig);
+  console.log("[umbra] shield step 1 DONE — tokens at derived ATA. Explorer:", `https://explorer.solana.com/tx/${sig}?cluster=devnet`);
+
+  // ── Step 2: ensure derived signer still has SOL for fees ────────────────
+  onStep?.("step2");
+  console.log("[umbra] shield step 2 — checking derived signer SOL balance…");
+  await ensureDerivedSignerFunded(umbraAddress, wallet, connection);
 
   // ── Step 2: Umbra deposit derived ATA → derived ETA ───────────────────────
+  console.log("[umbra] shield step 2 — Umbra/Arcium MPC deposit to ETA…", { umbraAddress, mint, amount: amount.toString() });
   const deposit = getPublicBalanceToEncryptedBalanceDirectDepositorFunction({ client });
-  return deposit(umbraAddress as any, mint as any, amount as any);
+  const result  = await deposit(umbraAddress as any, mint as any, amount as any);
+  console.log("[umbra] shield step 2 DONE — tokens now in ETA (encrypted):", result);
+  return result;
 }
 
 /**
- * Unshield tokens: ETA → main wallet ATA directly.
- * destinationAddress = main wallet public key → tokens appear in main wallet.
+ * Shield tokens that are ALREADY at the derived address's ATA (e.g. received from a private swap).
+ * Skips step 1 (no SPL transfer from main wallet needed — tokens already there).
+ * Only calls step 2: derived ATA → derived ETA (Arcium-encrypted).
+ *
+ * @param wallet     - Main wallet (AnchorWallet) — used ONLY for topping up derived signer SOL if needed
+ * @param connection - Solana connection
+ */
+export async function umbraShieldFromDerived(
+  client:      any,
+  umbraAddress: string,
+  mint:         string,
+  amount:       bigint,
+  wallet:       AnchorWallet,
+  connection:   Connection,
+) {
+  console.log("[umbra] shieldFromDerived — checking derived signer SOL balance…");
+  await ensureDerivedSignerFunded(umbraAddress, wallet, connection);
+  console.log("[umbra] shieldFromDerived — Umbra/Arcium MPC deposit to ETA…", { umbraAddress, mint, amount: amount.toString() });
+  const deposit = getPublicBalanceToEncryptedBalanceDirectDepositorFunction({ client });
+  const result  = await deposit(umbraAddress as any, mint as any, amount as any);
+  console.log("[umbra] shieldFromDerived DONE — tokens now in ETA:", result);
+  return result;
+}
+
+/**
+ * Unshield tokens: ETA → main wallet ATA (2-step).
+ *
+ * The Umbra SDK's withdraw function always outputs to the SIGNER's own public ATA
+ * (the derived address's ATA), NOT an arbitrary destination. So we do:
+ *   Step 1: SDK withdraw — ETA → derived address ATA   (derived signer)
+ *   Step 2: SPL transfer — derived ATA → main wallet ATA (derived keypair signs)
+ *
+ * @param client          - Umbra client (derived signer)
+ * @param umbraAddress    - Derived address (CEhkuMEQ...) — ETA owner, step 1 destination
+ * @param mainWalletAddr  - Main wallet (HXmUYZat...) — final step 2 destination
+ * @param mint            - SPL token mint (base58)
+ * @param decimals        - Token decimals (for TransferChecked)
+ * @param amount          - Amount in base units (bigint)
+ * @param derivedKeypair  - web3.js Keypair for the derived signer (signs step 2 SPL transfer)
+ * @param connection      - Solana connection
  */
 export async function umbraUnshield(
-  client:          any,
-  mainWalletAddress: string,   // tokens go HERE
-  mint:            string,
-  amount:          bigint,
+  client:         any,
+  umbraAddress:   string,
+  mainWalletAddr: string,
+  mint:           string,
+  decimals:       number,
+  amount:         bigint,
+  derivedKeypair: Keypair,
+  connection:     Connection,
 ) {
+  // ── Step 1: SDK withdraw — ETA → derived ATA ─────────────────────────────
+  console.log("[umbra] unshield step 1 — ETA → derived ATA via Umbra SDK…");
   const withdraw = getEncryptedBalanceToPublicBalanceDirectWithdrawerFunction({ client });
-  return withdraw(mainWalletAddress as any, mint as any, amount as any);
+  await withdraw(umbraAddress as any, mint as any, amount as any);
+  console.log("[umbra] unshield step 1 DONE — tokens now at derived ATA");
+
+  // ── Step 2: SPL transfer — derived ATA → main wallet ATA ─────────────────
+  console.log("[umbra] unshield step 2 — derived ATA → main wallet ATA…");
+  const mintPk   = new PublicKey(mint);
+  const umbraPk  = new PublicKey(umbraAddress);
+  const mainPk   = new PublicKey(mainWalletAddr);
+  const srcAta   = getAssociatedTokenAddressSync(mintPk, umbraPk);
+  const destAta  = getAssociatedTokenAddressSync(mintPk, mainPk);
+
+  const ixs: Parameters<typeof Transaction.prototype.add>[0][] = [];
+
+  // Create main wallet ATA if it doesn't exist
+  const destAtaInfo = await connection.getAccountInfo(destAta);
+  if (!destAtaInfo) {
+    ixs.push(
+      createAssociatedTokenAccountInstruction(umbraPk, destAta, mainPk, mintPk),
+    );
+  }
+
+  ixs.push(
+    createTransferCheckedInstruction(
+      srcAta, mintPk, destAta, umbraPk,
+      amount, decimals, [], TOKEN_PROGRAM_ID,
+    ),
+  );
+
+  const { blockhash, lastValidBlockHeight } =
+    await connection.getLatestBlockhash("confirmed");
+
+  const tx = new Transaction({ recentBlockhash: blockhash, feePayer: umbraPk });
+  ixs.forEach((ix) => tx.add(ix));
+  tx.sign(derivedKeypair);   // derived signer owns the source ATA + pays fees
+
+  const sig = await connection.sendRawTransaction(tx.serialize());
+  await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+  console.log("[umbra] unshield step 2 DONE — tokens at main wallet. Explorer:",
+    `https://explorer.solana.com/tx/${sig}?cluster=devnet`);
+}
+
+/**
+ * Withdraw from ETA → derived address's own ATA only (no step 2 transfer).
+ * Used for private-to-private swaps where we need tokens at derived ATA
+ * to be used as token_in for a new intent, without touching the main wallet.
+ */
+export async function umbraWithdrawFromEta(
+  client:      any,
+  umbraAddress: string,
+  mint:         string,
+  amount:       bigint,
+) {
+  console.log("[umbra] withdrawFromEta — ETA → derived ATA…", { umbraAddress, mint, amount: amount.toString() });
+  const withdraw = getEncryptedBalanceToPublicBalanceDirectWithdrawerFunction({ client });
+  await withdraw(umbraAddress as any, mint as any, amount as any);
+  console.log("[umbra] withdrawFromEta DONE — tokens at derived ATA, ready for private swap");
 }

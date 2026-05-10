@@ -217,6 +217,10 @@
           "type": "i64"
         },
         {
+          "name": "recipient",
+          "type": "pubkey"
+        },
+        {
           "name": "user_pubkey",
           "type": {
             "array": [
@@ -428,6 +432,9 @@
           "relations": [
             "intent"
           ]
+        },
+        {
+          "name": "recipient"
         },
         {
           "name": "token_in_mint"
@@ -667,7 +674,7 @@
             "seeds": [
               {
                 "kind": "account",
-                "path": "user"
+                "path": "recipient"
               },
               {
                 "kind": "const",
@@ -1854,6 +1861,10 @@
             "type": "pubkey"
           },
           {
+            "name": "recipient",
+            "type": "pubkey"
+          },
+          {
             "name": "amount_in",
             "type": "u64"
           },
@@ -2413,6 +2424,10 @@
           },
           {
             "name": "winner",
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
             "type": "pubkey"
           },
           {

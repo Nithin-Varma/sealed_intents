@@ -41,24 +41,42 @@ const WSOL_MINT = "So11111111111111111111111111111111111111112";
 interface MintInfo { decimals: number; priceUsd: number }
 
 // Known mints — test stablecoins hardcoded at $1, SOL price fetched live
+const DUSDC_MINT = "4oG4sjmopf5MzvTHLE8rpVJ2uyczxfsw2K84SUTpNDx7";
+const DUSDT_MINT = "DXQwBNGgyQ2BzGWxEriJPVmXYFQBsQbXvfvfSNTaJkL6";
+
 const MINT_INFO: Record<string, MintInfo> = {
   [WSOL_MINT]:              { decimals: 9, priceUsd: 158 }, // priceUsd updated by fetchSolPrice()
   [DEVNET_MINTS.TUSDC_A]:   { decimals: 6, priceUsd: 1 },
   [DEVNET_MINTS.TUSDC_B]:   { decimals: 6, priceUsd: 1 },
+  [DUSDC_MINT]:             { decimals: 6, priceUsd: 1 },
+  [DUSDT_MINT]:             { decimals: 6, priceUsd: 1 },
 };
 
 async function fetchSolPrice(): Promise<void> {
-  try {
-    const res  = await fetch(`https://lite-api.jup.ag/price/v2?ids=${WSOL_MINT}`);
-    const json = await res.json() as any;
-    const price = parseFloat(json?.data?.[WSOL_MINT]?.price ?? "0");
-    if (price > 0) {
-      MINT_INFO[WSOL_MINT].priceUsd = price;
-      log(`SOL price updated: $${price.toFixed(2)}`);
-    }
-  } catch (e) {
-    log(`SOL price fetch failed, using last known $${MINT_INFO[WSOL_MINT].priceUsd.toFixed(2)}:`, e);
+  // Try Jupiter first, fall back to CoinGecko
+  const sources = [
+    () => fetch(`https://lite-api.jup.ag/price/v2?ids=${WSOL_MINT}`).then(async r => {
+      const text = await r.text();
+      const json = JSON.parse(text);
+      return parseFloat(json?.data?.[WSOL_MINT]?.price ?? "0");
+    }),
+    () => fetch("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd").then(async r => {
+      const json = await r.json() as any;
+      return parseFloat(json?.solana?.usd ?? "0");
+    }),
+  ];
+
+  for (const source of sources) {
+    try {
+      const price = await source();
+      if (price > 0) {
+        MINT_INFO[WSOL_MINT].priceUsd = price;
+        log(`SOL price updated: $${price.toFixed(2)}`);
+        return;
+      }
+    } catch { /* try next source */ }
   }
+  log(`SOL price fetch failed from all sources, using last known $${MINT_INFO[WSOL_MINT].priceUsd.toFixed(2)}`);
 }
 
 /**
@@ -111,10 +129,9 @@ const SOLVER_FILL_RATE_PCT: number = (() => {
 const SILENCE_TIMEOUT_MS = 60 * 1000; // 1 minute — detect dead WebSocket faster
 const POLL_INTERVAL_MS   = 20 * 1000; // 20s — fallback poll for missed events
 
-// On-chain byte size of an IntentAccount with the bidders field (discriminator included).
-// Old accounts from before the solver-keyed PDA refactor are 261 bytes and cannot be
-// decoded with the new IDL — filter them out by size so .all() never throws.
-const INTENT_ACCOUNT_SIZE = 585;
+// On-chain byte size of an IntentAccount after adding recipient field (+32 bytes for Pubkey).
+// Old accounts (585 bytes, pre-recipient) cannot be decoded with the new IDL.
+const INTENT_ACCOUNT_SIZE = 617;
 
 function log(...args: unknown[]) {
   console.log(new Date().toISOString(), "[solver]", ...args);
@@ -224,13 +241,15 @@ async function backfillOpenIntents(
     const fillAmount = computeFillAmount(BigInt(intent.amountIn.toString()), tokenInMintStr, tokenOutMintStr, SOLVER_FILL_RATE_PCT);
     if (fillAmount === BigInt(0)) continue;
 
+    const outInfo   = MINT_INFO[tokenOutMintStr] ?? { decimals: 6, priceUsd: 1 };
+    const fillHuman = (Number(fillAmount) / 10 ** outInfo.decimals).toFixed(4);
+
     if (!(await hasSufficientBalance(program.provider.connection, solver.publicKey, intent.tokenOutMint, fillAmount))) {
-      log(`backfill: [${intentKey.slice(0, 8)}] insufficient token_out balance, skipping`);
+      log(`backfill: [${intentKey.slice(0, 8)}] ⚠ skipping — solver needs ${fillHuman} ${tokenOutMintStr.slice(0, 8)}… (token_out) in PUBLIC wallet`);
+      log(`backfill:    → Get test tokens: https://faucet.umbraprivacy.com/ — keep in PUBLIC wallet (do NOT shield)`);
       continue;
     }
 
-    const outInfo   = MINT_INFO[tokenOutMintStr] ?? { decimals: 6, priceUsd: 1 };
-    const fillHuman = (Number(fillAmount) / 10 ** outInfo.decimals).toFixed(4);
     log(`backfill: [${intentKey.slice(0, 8)}] bidding ${fillHuman} token_out (${SOLVER_FILL_RATE_PCT}% of amountIn)...`);
     try {
       await submitBid(program, solver, mxePublicKey, intentPDA, fillAmount);
@@ -321,7 +340,8 @@ async function main() {
       log(`[${intentKey.slice(0, 8)}] NEW INTENT → amountIn=${amtInHuman}  bidding=${fillHuman} (${SOLVER_FILL_RATE_PCT}%)`);
 
       if (!(await hasSufficientBalance(provider.connection, solver.publicKey, tokenOutMint!, fillAmount))) {
-        log(`[${intentKey.slice(0, 8)}] insufficient token_out balance — skipping bid`);
+        log(`[${intentKey.slice(0, 8)}] ⚠ skipping — solver needs ${fillHuman} ${tokenOutMintStr.slice(0, 8)}… (token_out) in PUBLIC wallet`);
+        log(`[${intentKey.slice(0, 8)}]    → Get tokens: https://faucet.umbraprivacy.com/ — keep in PUBLIC wallet (do NOT shield)`);
         return;
       }
       try {
@@ -541,12 +561,15 @@ async function executeSwap(
   // Solver-keyed bid PDA — derived from our pubkey, not the winning bid index.
   const bidPDA = deriveBidPDA(program.programId, intentPDA, solver.publicKey);
 
+  // recipient = where token_out lands (main wallet for normal swap, Umbra address for private)
+  const recipient = (intent as any).recipient as PublicKey ?? intent.user;
+
   // Ensure solver's ATAs exist
   await getOrCreateAssociatedTokenAccount(provider.connection, solver, intent.tokenInMint,  solver.publicKey);
   await getOrCreateAssociatedTokenAccount(provider.connection, solver, intent.tokenOutMint, solver.publicKey);
-  // Pre-create the user's token_out ATA — the Rust program no longer uses init_if_needed
+  // Pre-create the recipient's token_out ATA — the Rust program no longer uses init_if_needed
   // (it caused a BPF stack overflow). Solver pays for creation if the ATA doesn't exist.
-  await getOrCreateAssociatedTokenAccount(provider.connection, solver, intent.tokenOutMint, intent.user);
+  await getOrCreateAssociatedTokenAccount(provider.connection, solver, intent.tokenOutMint, recipient);
 
   await program.methods
     .executeSwap()
@@ -555,12 +578,13 @@ async function executeSwap(
       intent:                 intentPDA,
       bid:                    bidPDA,
       user:                   intent.user,
+      recipient:              recipient,
       tokenInMint:            intent.tokenInMint,
       tokenOutMint:           intent.tokenOutMint,
       vault:                  vaultPDA,
       winnerTokenIn:          getAssociatedTokenAddressSync(intent.tokenInMint,  solver.publicKey),
       winnerTokenOut:         getAssociatedTokenAddressSync(intent.tokenOutMint, solver.publicKey),
-      userTokenOut:           getAssociatedTokenAddressSync(intent.tokenOutMint, intent.user),
+      userTokenOut:           getAssociatedTokenAddressSync(intent.tokenOutMint, recipient),
       tokenProgram:           TOKEN_PROGRAM_ID,
       associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
       systemProgram:          SystemProgram.programId,

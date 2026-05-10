@@ -4,7 +4,7 @@
  */
 
 import { AnchorProvider, Program, BN, Idl } from "@coral-xyz/anchor";
-import { Connection, PublicKey, SystemProgram } from "@solana/web3.js";
+import { Connection, PublicKey, SystemProgram, Keypair, Transaction, VersionedTransaction } from "@solana/web3.js";
 import {
   TOKEN_PROGRAM_ID,
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -23,9 +23,9 @@ import { PROGRAM_ID as PROGRAM_ID_STR } from "./addresses";
 
 export const PROGRAM_ID = new PublicKey(PROGRAM_ID_STR);
 
-// On-chain size of an IntentAccount after the solver-keyed PDA refactor (bidders field added).
-// Old accounts (261 bytes) cannot be decoded with the new IDL — filter by size to skip them.
-const INTENT_ACCOUNT_SIZE = 585;
+// On-chain size of an IntentAccount after adding recipient field (+32 bytes for Pubkey).
+// Old accounts (585 bytes) cannot be decoded with the new IDL — filter by size to skip them.
+const INTENT_ACCOUNT_SIZE = 617;
 
 const WINDOW_SECS: Record<string, number> = { "15s": 15, "30s": 30, "60s": 60 };
 
@@ -68,6 +68,7 @@ export interface CreateIntentParams {
   amountIn:      string;   // human amount e.g. "1.5"
   minFill:       string;   // human amount e.g. "230"
   windowKey:     string;   // "15s" | "30s" | "60s"
+  recipient?:    PublicKey; // token_out destination — defaults to user's wallet
 }
 
 export interface CreateIntentResult {
@@ -78,9 +79,10 @@ export interface CreateIntentResult {
 export async function createIntent(params: CreateIntentParams): Promise<CreateIntentResult> {
   const { connection, wallet, fromToken, toToken, amountIn, minFill, windowKey } = params;
 
-  const provider = getProvider(connection, wallet);
-  const program  = getProgram(provider);
-  const user     = wallet.publicKey;
+  const provider   = getProvider(connection, wallet);
+  const program    = getProgram(provider);
+  const user       = wallet.publicKey;
+  const recipient  = params.recipient ?? user;  // default: tokens go back to main wallet
 
   // ── amounts in base units ──
   const amountInBigInt  = toBaseUnits(amountIn, fromToken.decimals);
@@ -117,6 +119,7 @@ export async function createIntent(params: CreateIntentParams): Promise<CreateIn
       new BN(intentNonce.toString()),   // nonce — makes PDA unique per swap
       new BN(amountInBigInt.toString()),
       new BN(durationSecs),
+      recipient,                        // token_out destination (wallet or Umbra address)
       userPubkey,
       new BN(minFillNonce.toString()),
       encMinFill,
@@ -138,6 +141,55 @@ export async function createIntent(params: CreateIntentParams): Promise<CreateIn
   return { signature, intentPDA: intentPDA.toBase58() };
 }
 
+// ─── createPrivateIntent ─────────────────────────────────────────────────────
+
+/**
+ * Creates an intent where the DERIVED signer (CEhkuMEQ...) is the user.
+ * Tokens come from the derived address's ATA (already withdrawn from ETA).
+ * Output is sent back to the derived address (recipient = derivedKeypair.publicKey).
+ * No Phantom popup — the derived keypair signs silently.
+ */
+export interface CreatePrivateIntentParams {
+  connection:     Connection;
+  derivedKeypair: Keypair;
+  fromToken:      DevnetToken;
+  toToken:        DevnetToken;
+  amountIn:       string;   // human amount e.g. "10"
+  minFill:        string;   // human amount e.g. "9.5"
+  windowKey:      string;   // "15s" | "30s" | "60s"
+}
+
+export async function createPrivateIntent(
+  params: CreatePrivateIntentParams,
+): Promise<CreateIntentResult> {
+  // Wrap the derived Keypair as a silent AnchorWallet — no Phantom popup.
+  // Only handles legacy Transactions (what Anchor sends); VersionedTransactions
+  // are returned unsigned (would require extra handling, but Anchor uses legacy).
+  const silentWallet: AnchorWallet = {
+    publicKey: params.derivedKeypair.publicKey,
+    signTransaction: async <T extends Transaction | VersionedTransaction>(tx: T): Promise<T> => {
+      if (tx instanceof Transaction) tx.sign(params.derivedKeypair);
+      return tx;
+    },
+    signAllTransactions: async <T extends Transaction | VersionedTransaction>(txs: T[]): Promise<T[]> => {
+      txs.forEach(tx => { if (tx instanceof Transaction) tx.sign(params.derivedKeypair); });
+      return txs;
+    },
+  };
+
+  // createIntent with recipient = derived address so output stays private
+  return createIntent({
+    connection: params.connection,
+    wallet:     silentWallet,
+    fromToken:  params.fromToken,
+    toToken:    params.toToken,
+    amountIn:   params.amountIn,
+    minFill:    params.minFill,
+    windowKey:  params.windowKey,
+    recipient:  params.derivedKeypair.publicKey,
+  });
+}
+
 // ─── fetchUserIntents ─────────────────────────────────────────────────────────
 
 export type IntentStatus =
@@ -153,6 +205,7 @@ export interface OnChainIntent {
   tokenInMint:  string;
   tokenOutMint: string;
   executionDeadline: number;
+  recipient:    string;   // token_out destination address
 }
 
 export async function fetchUserIntents(
@@ -186,6 +239,7 @@ export async function fetchUserIntents(
       tokenInMint:  a.tokenInMint.toBase58(),
       tokenOutMint: a.tokenOutMint.toBase58(),
       executionDeadline: a.executionDeadline.toNumber(),
+      recipient:         a.recipient.toBase58(),
     };
   });
 }
@@ -287,6 +341,64 @@ export async function fetchAllIntents(connection: Connection): Promise<OnChainIn
       tokenInMint:  a.tokenInMint.toBase58(),
       tokenOutMint: a.tokenOutMint.toBase58(),
       executionDeadline: a.executionDeadline.toNumber(),
+      recipient:         a.recipient.toBase58(),
     };
   });
+}
+
+// ─── executeSwap (solver calls this after winning) ────────────────────────────
+
+export interface ExecuteSwapParams {
+  connection: Connection;
+  wallet:     AnchorWallet;  // solver's wallet
+  intent:     OnChainIntent;
+}
+
+export async function executeSwap(params: ExecuteSwapParams): Promise<string> {
+  const { connection, wallet, intent } = params;
+
+  const provider  = getProvider(connection, wallet);
+  const program   = getProgram(provider);
+  const solver    = wallet.publicKey;
+  const intentPDA = new PublicKey(intent.pda);
+
+  // Fetch live intent to get stored user + recipient keys
+  const intentAcc    = await (program.account as any).intentAccount.fetch(intentPDA);
+  const userKey      = intentAcc.user      as PublicKey;
+  const recipientKey = intentAcc.recipient as PublicKey;
+
+  const tokenInMint  = new PublicKey(intent.tokenInMint);
+  const tokenOutMint = new PublicKey(intent.tokenOutMint);
+
+  const vaultPDA          = deriveVaultPDA(intentPDA);
+  const solverTokenIn     = getAssociatedTokenAddressSync(tokenInMint,  solver);
+  const solverTokenOut    = getAssociatedTokenAddressSync(tokenOutMint, solver);
+  const recipientTokenOut = getAssociatedTokenAddressSync(tokenOutMint, recipientKey);
+
+  // Pre-create recipient's token_out ATA (program has no init_if_needed — stack limit)
+  const preIxs = [
+    createAssociatedTokenAccountIdempotentInstruction(
+      solver, recipientTokenOut, recipientKey, tokenOutMint,
+    ),
+  ];
+
+  return program.methods
+    .executeSwap()
+    .accountsPartial({
+      winner:         solver,
+      intent:         intentPDA,
+      user:           userKey,
+      recipient:      recipientKey,
+      tokenInMint,
+      tokenOutMint,
+      vault:          vaultPDA,
+      winnerTokenIn:  solverTokenIn,
+      winnerTokenOut: solverTokenOut,
+      userTokenOut:   recipientTokenOut,
+      tokenProgram:           TOKEN_PROGRAM_ID,
+      associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+      systemProgram:          SystemProgram.programId,
+    } as any)
+    .preInstructions(preIxs)
+    .rpc({ commitment: "confirmed" });
 }

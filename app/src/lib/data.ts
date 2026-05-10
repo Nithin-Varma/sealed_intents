@@ -28,12 +28,12 @@ export interface FeedItem {
 // Must stay in sync with DEVNET_TOKENS in lib/tokens.ts
 // symbol keys are used to link display info ↔ on-chain mint addresses
 export const TOKENS: Token[] = [
-  { symbol: "SOL",     name: "Wrapped SOL (Devnet)",  color: "#9945FF", bg: "#1a0d33", bal: "0.00", price: 158.4 },
-  { symbol: "tUSDC-A", name: "Test USDC Token A",     color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
-  { symbol: "tUSDC-B", name: "Test USDC Token B",     color: "#22c55e", bg: "#0a1f0f", bal: "0.00", price: 1 },
-  // Add real devnet USDC/USDT here when you have the addresses:
-  { symbol: "USDC", name: "USD Coin (Devnet)",  color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
-  // { symbol: "USDT", name: "Tether USD (Devnet)", color: "#26A17B", bg: "#0a1a14", bal: "0.00", price: 1 },
+  { symbol: "SOL",     name: "Wrapped SOL (Devnet)",        color: "#9945FF", bg: "#1a0d33", bal: "0.00", price: 158.4 },
+  { symbol: "tUSDC-A", name: "Test USDC Token A",           color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
+  { symbol: "tUSDC-B", name: "Test USDC Token B",           color: "#22c55e", bg: "#0a1f0f", bal: "0.00", price: 1 },
+  { symbol: "USDC",    name: "USD Coin (Devnet)",            color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
+  { symbol: "dUSDC",   name: "Dummy USDC (Umbra devnet)",   color: "#2775CA", bg: "#0a1a2e", bal: "0.00", price: 1 },
+  { symbol: "dUSDT",   name: "Dummy USDT (Umbra devnet)",   color: "#26A17B", bg: "#0a1a14", bal: "0.00", price: 1 },
 ];
 
 export const MOCK_INTENTS: Intent[] = [

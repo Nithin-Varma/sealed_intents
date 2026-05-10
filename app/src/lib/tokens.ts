@@ -99,25 +99,24 @@ export const DEVNET_TOKENS: DevnetToken[] = [
     bg:       "#0a1a2e",
     price:    1,
   },
-  // Uncomment and fill in addresses once you have them:
-  // {
-  //   symbol:   "USDC",
-  //   name:     "USD Coin (Devnet)",
-  //   mint:     new PublicKey(DEVNET_USDC_MINT),
-  //   decimals: 6,
-  //   color:    "#2775CA",
-  //   bg:       "#0a1a2e",
-  //   price:    1,
-  // },
-  // {
-  //   symbol:   "USDT",
-  //   name:     "Tether USD (Devnet)",
-  //   mint:     new PublicKey(DEVNET_USDT_MINT),
-  //   decimals: 6,
-  //   color:    "#26A17B",
-  //   bg:       "#0a1a14",
-  //   price:    1,
-  // },
+  {
+    symbol:   "dUSDC",
+    name:     "Dummy USDC (Umbra devnet)",
+    mint:     new PublicKey(UMBRA_DUSDC_MINT),
+    decimals: 6,
+    color:    "#2775CA",
+    bg:       "#0a1a2e",
+    price:    1,
+  },
+  {
+    symbol:   "dUSDT",
+    name:     "Dummy USDT (Umbra devnet)",
+    mint:     new PublicKey(UMBRA_DUSDT_MINT),
+    decimals: 6,
+    color:    "#26A17B",
+    bg:       "#0a1a14",
+    price:    1,
+  },
 ];
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
