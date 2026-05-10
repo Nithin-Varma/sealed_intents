@@ -32,7 +32,6 @@ import {
   createSignerFromPrivateKeyBytes,
 } from "@umbra-privacy/sdk";
 import { getUserRegistrationProver } from "@umbra-privacy/web-zk-prover";
-import { ed25519 } from "@noble/curves/ed25519";
 import {
   PublicKey,
   Transaction,
@@ -44,7 +43,6 @@ import {
   getAssociatedTokenAddressSync,
   createAssociatedTokenAccountInstruction,
   createSyncNativeInstruction,
-  NATIVE_MINT,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import { WSOL_MINT } from "./tokens";
@@ -80,15 +78,15 @@ export async function createUmbraSignerFromWallet(
   const msg       = new TextEncoder().encode(UMBRA_SEED_MSG);
   const signature = await signMessage(msg);          // 64-byte ed25519 sig
 
-  const seed      = signature.slice(0, 32);
-  const publicKey = ed25519.getPublicKey(seed);      // valid public key for this seed
-  const fullKey   = new Uint8Array(64);
-  fullKey.set(seed,      0);
-  fullKey.set(publicKey, 32);
+  const seed    = signature.slice(0, 32);
+  // Keypair.fromSeed computes the ed25519 public key — reuse it instead of importing @noble/curves
+  const keypair = Keypair.fromSeed(seed);
+
+  const fullKey = new Uint8Array(64);
+  fullKey.set(seed,                         0);   // private key (32 bytes)
+  fullKey.set(keypair.publicKey.toBytes(), 32);   // public key  (32 bytes)
 
   const signer  = await createSignerFromPrivateKeyBytes(fullKey);
-  // Also create a web3.js Keypair (from the same seed) for signing legacy SPL transactions
-  const keypair = Keypair.fromSeed(seed);
   return { signer, keypair };
 }
 
