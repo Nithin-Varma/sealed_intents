@@ -7,14 +7,14 @@ import HomePage from "./pages/HomePage";
 import SwapPage from "./pages/SwapPage";
 import MyIntentsPage from "./pages/MyIntentsPage";
 import PrivacyPage from "./pages/PrivacyPage";
-// AuctionPage hidden from nav until we have a rate-limit-safe RPC
-// import AuctionPage from "./pages/AuctionPage";
+import AuctionPage from "./pages/AuctionPage";
 
 const PATH_TO_PAGE: Record<string, string> = {
-  "/":            "home",
-  "/swap":        "swap",
-  "/my-intents":  "intents",
-  "/privacy":     "privacy",
+  "/":           "home",
+  "/swap":       "swap",
+  "/my-intents": "intents",
+  "/privacy":    "privacy",
+  "/auction":    "auction",
 };
 
 const PAGE_TO_PATH: Record<string, string> = {
@@ -22,11 +22,12 @@ const PAGE_TO_PATH: Record<string, string> = {
   swap:    "/swap",
   intents: "/my-intents",
   privacy: "/privacy",
+  auction: "/auction",
 };
 
 export default function AppShell() {
-  const router    = useRouter();
-  const pathname  = usePathname();
+  const router   = useRouter();
+  const pathname = usePathname();
   const { connected } = useWallet();
 
   const page = PATH_TO_PAGE[pathname] ?? "home";
@@ -41,14 +42,15 @@ export default function AppShell() {
       case "swap":    return <SwapPage connected={connected} setPage={setPage} />;
       case "intents": return <MyIntentsPage />;
       case "privacy": return <PrivacyPage />;
+      case "auction": return <AuctionPage />;
       default:        return <HomePage setPage={setPage} connected={connected} />;
     }
   };
 
   return (
     <>
-      <Nav page={page} setPage={setPage} />
-      <div key={page} className="fi" style={{ animationDuration: ".3s", paddingTop: 58 }}>
+      <Nav />
+      <div className="app-main">
         {renderPage()}
       </div>
     </>
