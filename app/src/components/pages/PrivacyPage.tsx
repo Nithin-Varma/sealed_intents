@@ -433,7 +433,7 @@ export default function PrivacyPage() {
           {/* Pending shield banner */}
           {hasPending && (
             <div style={{ padding: "11px 16px", marginBottom: 12, background: "var(--warn-dim)", border: "1px solid rgba(244,184,112,0.22)", borderRadius: "var(--r-4)", display: "flex", alignItems: "center", gap: 10 }}>
-              <IBolt s={13} style={{ color: "var(--warn)", flexShrink: 0 } as React.CSSProperties} />
+              <span style={{ color: "var(--warn)", flexShrink: 0, display: "flex" }}><IBolt s={13} /></span>
               <div style={{ flex: 1 }}>
                 <span style={{ fontSize: 12.5, fontWeight: 500, color: "var(--warn)" }}>Tokens at derived ATA — visible on-chain. </span>
                 <span style={{ fontSize: 12, color: "var(--text-mute)" }}>From a recent private swap.</span>

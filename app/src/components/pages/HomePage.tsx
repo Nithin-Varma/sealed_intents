@@ -140,7 +140,7 @@ function ArchDiagram() {
         {[
           { x: 100, t: "01", l: "Intent",     s: "Encrypt min fill"  },
           { x: 330, t: "02", l: "Solvers bid", s: "Blind auction"     },
-          { x: 560, t: "03", l: "MPC decrypt", s: "Pick winner"       },
+          { x: 560, t: "03", l: "MPC Computes", s: "Pick winner"       },
           { x: 800, t: "04", l: "Settle",      s: "Atomic, on-chain"  },
         ].map((n, i) => (
           <g key={i} transform={`translate(${n.x},120)`}>

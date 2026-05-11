@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ILogo, IWallet, PulseDot } from "./Icons";
 import { useWallet } from "@solana/wallet-adapter-react";
+import { useConnection } from "@solana/wallet-adapter-react";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 
 const NAV_ITEMS = [
@@ -44,14 +45,50 @@ function HamburgerIcon({ open }: { open: boolean }) {
   );
 }
 
+/* Copy icon */
+function ICopy({ s = 14 }: { s?: number }) {
+  return (
+    <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+      <rect x="5" y="5" width="9" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M3 11H2.5A1.5 1.5 0 0 1 1 9.5v-7A1.5 1.5 0 0 1 2.5 1h7A1.5 1.5 0 0 1 11 2.5V3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/* Check icon */
+function ICheck({ s = 14 }: { s?: number }) {
+  return (
+    <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+      <path d="M3 8.5L6.5 12L13 5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/* Power/disconnect icon */
+function IPower({ s = 13 }: { s?: number }) {
+  return (
+    <svg width={s} height={s} viewBox="0 0 16 16" fill="none">
+      <path d="M8 1v6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M5 3.1A6 6 0 1 0 11 3.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export default function Nav() {
-  const [scrolled,  setScrolled]  = useState(false);
-  const [menuOpen,  setMenuOpen]  = useState(false);
+  const [scrolled,    setScrolled]    = useState(false);
+  const [menuOpen,    setMenuOpen]    = useState(false);
+  const [walletOpen,  setWalletOpen]  = useState(false);
+  const [solBalance,  setSolBalance]  = useState<string | null>(null);
+  const [copied,      setCopied]      = useState(false);
+  const walletRef = useRef<HTMLDivElement>(null);
+
   const pathname  = usePathname();
   const activeId  = pathToId(pathname);
   const { publicKey, disconnect } = useWallet();
+  const { connection } = useConnection();
   const { setVisible } = useWalletModal();
 
+  /* Scroll shadow */
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 4);
     window.addEventListener("scroll", onScroll);
@@ -59,13 +96,47 @@ export default function Nav() {
   }, []);
 
   /* Close menu on route change */
-  useEffect(() => { setMenuOpen(false); }, [pathname]);
+  useEffect(() => { setMenuOpen(false); setWalletOpen(false); }, [pathname]);
 
-  /* Prevent body scroll when menu is open */
+  /* Prevent body scroll when mobile menu is open */
   useEffect(() => {
     document.body.style.overflow = menuOpen ? "hidden" : "";
     return () => { document.body.style.overflow = ""; };
   }, [menuOpen]);
+
+  /* Click outside → close wallet popover */
+  useEffect(() => {
+    if (!walletOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (walletRef.current && !walletRef.current.contains(e.target as Node)) {
+        setWalletOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [walletOpen]);
+
+  /* Fetch SOL balance when popover opens */
+  const fetchBalance = useCallback(async () => {
+    if (!publicKey) return;
+    try {
+      const lamports = await connection.getBalance(publicKey, "confirmed");
+      setSolBalance((lamports / 1_000_000_000).toFixed(4));
+    } catch { /* ignore */ }
+  }, [connection, publicKey]);
+
+  useEffect(() => {
+    if (walletOpen) fetchBalance();
+  }, [walletOpen, fetchBalance]);
+
+  /* Copy address */
+  const copyAddr = useCallback(() => {
+    if (!publicKey) return;
+    navigator.clipboard.writeText(publicKey.toBase58()).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }, [publicKey]);
 
   const addr      = publicKey?.toBase58();
   const shortAddr = addr ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : null;
@@ -128,14 +199,88 @@ export default function Nav() {
           {/* Right: wallet + hamburger */}
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {shortAddr ? (
-              <button
-                onClick={disconnect}
-                className="btn btn-secondary"
-                style={{ height: 34, display: "flex", alignItems: "center", gap: 6 }}
-              >
-                <PulseDot size={6} />
-                <span className="mono tabular" style={{ fontSize: 12 }}>{shortAddr}</span>
-              </button>
+              /* Wallet popover anchor */
+              <div ref={walletRef} style={{ position: "relative" }}>
+                <button
+                  onClick={() => setWalletOpen((o) => !o)}
+                  className="btn btn-secondary"
+                  style={{ height: 34, display: "flex", alignItems: "center", gap: 6 }}
+                >
+                  <PulseDot size={6} />
+                  <span className="mono tabular" style={{ fontSize: 12 }}>{shortAddr}</span>
+                </button>
+
+                {walletOpen && (
+                  <div
+                    style={{
+                      position: "absolute", top: "calc(100% + 8px)", right: 0,
+                      width: 260, zIndex: 200,
+                      background: "var(--bg-elev-2)",
+                      border: "1px solid var(--hair-stronger)",
+                      borderRadius: "var(--r-5)",
+                      boxShadow: "0 16px 40px rgba(0,0,0,0.5)",
+                      overflow: "hidden",
+                      animation: "fadeIn 120ms ease both",
+                    }}
+                  >
+                    {/* Header — address + copy */}
+                    <div style={{ padding: "14px 16px 12px", borderBottom: "1px solid var(--hair)" }}>
+                      <div style={{ fontSize: 10, color: "var(--text-dim)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 }}>Wallet</div>
+                      <button
+                        onClick={copyAddr}
+                        style={{
+                          display: "flex", alignItems: "center", justifyContent: "space-between",
+                          width: "100%", background: copied ? "var(--bg-elev-3)" : "var(--bg-elev-1)",
+                          border: "1px solid var(--hair-strong)", borderRadius: "var(--r-3)",
+                          padding: "8px 10px", cursor: "pointer",
+                          transition: "background 150ms",
+                        }}
+                        onMouseEnter={(e) => { if (!copied) (e.currentTarget as HTMLElement).style.background = "var(--bg-elev-3)"; }}
+                        onMouseLeave={(e) => { if (!copied) (e.currentTarget as HTMLElement).style.background = "var(--bg-elev-1)"; }}
+                      >
+                        <span className="mono" style={{ fontSize: 12, color: "var(--text)", letterSpacing: "0.01em" }}>
+                          {addr ? `${addr.slice(0, 6)}…${addr.slice(-6)}` : ""}
+                        </span>
+                        <span style={{ color: copied ? "var(--iris-300)" : "var(--text-mute)", transition: "color 150ms" }}>
+                          {copied ? <ICheck s={13} /> : <ICopy s={13} />}
+                        </span>
+                      </button>
+                      {copied && (
+                        <div style={{ fontSize: 10, color: "var(--iris-300)", marginTop: 5, textAlign: "center" }}>
+                          Address copied!
+                        </div>
+                      )}
+                    </div>
+
+                    {/* SOL balance */}
+                    <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--hair)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      <span style={{ fontSize: 12, color: "var(--text-mute)" }}>SOL balance</span>
+                      <span style={{ fontSize: 13, fontWeight: 550, color: "var(--text)", fontVariantNumeric: "tabular-nums" }}>
+                        {solBalance !== null ? solBalance : "—"}
+                      </span>
+                    </div>
+
+                    {/* Disconnect */}
+                    <div style={{ padding: 8 }}>
+                      <button
+                        onClick={() => { disconnect(); setWalletOpen(false); }}
+                        style={{
+                          display: "flex", alignItems: "center", gap: 8, width: "100%",
+                          padding: "10px 12px", borderRadius: "var(--r-3)",
+                          background: "none", border: "none", cursor: "pointer",
+                          fontSize: 13, color: "var(--red, #f87171)",
+                          transition: "background 150ms",
+                        }}
+                        onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = "rgba(248,113,113,0.08)"; }}
+                        onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = "none"; }}
+                      >
+                        <IPower s={13} />
+                        Disconnect
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             ) : (
               <button
                 onClick={() => setVisible(true)}
@@ -143,8 +288,7 @@ export default function Nav() {
                 style={{ height: 34, display: "flex", alignItems: "center", gap: 6 }}
               >
                 <IWallet s={13} />
-                <span className="hide-mobile">Connect</span>
-                <span className="show-mobile" style={{ display: "none" }}>Connect</span>
+                Connect
               </button>
             )}
 
