@@ -1,172 +1,113 @@
-# Sealed-Bid Auction - Private Bids, Fair Outcomes
+# ParleySwap
 
-Traditional auction platforms have access to all bids. Even "sealed" bids are only sealed from other bidders - the platform sees everything. This creates opportunities for bid manipulation, information leakage, and requires trusting the auctioneer not to exploit their privileged position.
+ParleySwap is a private intent-based swap app for Solana and cross-chain assets. It combines **Umbra ETAs** for private Solana swaps with **Ika dWallets** for bridgeless native ETH/BTC settlement.
 
-This example demonstrates sealed-bid auctions where bid amounts remain encrypted throughout the auction. The platform never sees individual bid values - only the final winner and payment amount are revealed.
+## Core Flow
 
-## Why are sealed-bid auctions hard?
+1. User creates a swap intent.
+2. Umbra shields Solana-side funds into encrypted token accounts.
+3. Solvers compete to satisfy the intent.
+4. For cross-chain swaps, Ika creates a dWallet deposit address for native ETH/BTC.
+5. User deposits source-chain funds into the Ika dWallet.
+6. Solver delivers the requested asset to the user.
+7. Ika co-signs settlement and releases the source-chain funds.
 
-Transparent blockchain architectures conflict with bid privacy requirements:
+## Umbra Usage
 
-1. **Bid visibility**: All blockchain data is publicly accessible by default - competitors see your bid
-2. **Strategic manipulation**: Visible bids enable last-minute sniping and bid shading
-3. **Platform trust**: Traditional sealed-bid auctions require trusting the auctioneer to not peek at bids or collude with bidders
-4. **Winner determination**: Computing the highest bid without revealing all bid amounts is non-trivial
-5. **Pricing mechanisms**: Supporting different auction types (first-price vs Vickrey) requires tracking both highest and second-highest bids privately
+Umbra is used for privacy on the Solana side of ParleySwap.
 
-The requirement is determining the auction winner and payment amount without revealing individual bids, while ensuring the process is verifiable and tamper-resistant.
+- Shields SPL token balances into ETAs, or Encrypted Token Accounts.
+- Keeps user balances and swap-side funds private.
+- Supports private intent creation and settlement flows.
+- Helps users receive or manage assets without exposing every balance publicly.
 
-## How Sealed-Bid Auctions Work
+## Ika Usage
 
-The protocol maintains bid privacy while providing accurate winner determination:
+Ika is used for bridgeless cross-chain settlement.
 
-1. **Auction creation**: Authority creates an auction specifying the type (first-price or Vickrey), minimum bid, and end time
-2. **Bid encryption**: Bidders encrypt their bid amounts locally before submission using the MXE public key
-3. **Encrypted comparison**: Arcium nodes compare new bids against the encrypted auction state without decrypting
-4. **State update**: Highest and second-highest bids are tracked in encrypted form on-chain
-5. **Winner revelation**: After the auction closes, only the winner identity and payment amount are revealed - not individual bid values
-6. **Security guarantee**: Arcium's MPC protocol ensures auction integrity even with a dishonest majority - bid values remain private as long as one node is honest
+- Creates dWallet deposit addresses for native ETH/BTC.
+- Uses 2PC-MPC signing for source-chain fund control.
+- Lets ParleySwap settle cross-chain swaps without bridges or wrapped assets.
+- Coordinates release of source-chain funds after solver delivery.
 
-## Running the Example
+## Architecture
+
+```mermaid
+sequenceDiagram
+    actor User as User (Rabby + Phantom)
+    participant UI as Next.js Frontend
+    participant IKA as IKA gRPC pre-alpha
+    participant ARC as Arcium MPC
+    participant PROG as Anchor Program Solana devnet
+    participant SOL as Solvers
+    participant UMBRA as Umbra ETAs
+
+    Note over User,UMBRA: Cross-Chain Entry (ETH to SOL)
+
+    User->>UI: Connect Rabby + paste Solana address
+    UI->>IKA: Create dWallet for EVM address
+    IKA-->>UI: dWallet deposit address (Secp256k1 DKG)
+    UI-->>User: Show native ETH deposit address
+    User->>IKA: Send ETH to dWallet (native, no bridge)
+
+    Note over User,UMBRA: Sealed Intent Creation
+
+    User->>UI: Enter amount + min fill
+    UI->>ARC: Encrypt min fill (Arcis MPC program)
+    ARC-->>UI: Encrypted envelope (ciphertext)
+    UI->>PROG: Submit sealed intent on-chain
+    PROG-->>UI: Intent PDA created
+
+    Note over User,UMBRA: Blind Solver Auction
+
+    PROG-->>SOL: Auction open (pair + amount visible, min fill sealed)
+    SOL->>PROG: Solver A bids blind
+    SOL->>PROG: Solver B bids blind
+    SOL->>PROG: Solver N bids blind
+    Note over PROG: Bidding window closes
+
+    Note over User,UMBRA: Atomic MPC Settlement
+
+    PROG->>ARC: Decrypt min fill + evaluate bids
+    ARC-->>PROG: Winner selected
+    PROG->>PROG: Atomic settle - winner fills or reverts
+    PROG->>IKA: Confirm SOL leg complete
+    IKA->>IKA: 2PC-MPC co-sign ETH release
+    IKA-->>User: ETH released to solver (native)
+
+    Note over User,UMBRA: Privacy Shield
+
+    PROG-->>UMBRA: SOL / USDC delivered to receive address
+    UMBRA-->>User: Balance shielded in ETA (invisible on-chain)
+```
+
+## Tech Stack
+
+- Next.js
+- React
+- TypeScript
+- Solana Web3.js
+- Anchor
+- Umbra SDK
+- Ika pre-alpha Solana client
+- Ika dWallet gRPC client
+- EVM wallet support through MetaMask/Rabby
+- Solver-based swap routing
+
+## Repository Structure
+
+- `app/` - frontend and API routes
+- `app/src/components/SwapCard.tsx` - main swap interface
+- `app/src/lib/umbra.ts` - Umbra shield/private balance logic
+- `app/src/lib/ika/` - Ika gRPC and dWallet utilities
+- `app/src/app/api/ika/` - Ika API routes
+- `intents/` - Anchor intent program
+- `solvers/` - solver execution logic
+
+## Run
 
 ```bash
-# Install dependencies
-yarn install  # or npm install or pnpm install
-
-# Set required environment variables
-export ANCHOR_PROVIDER_URL=
-export ANCHOR_WALLET=~/.config/solana/id.json
-export DETERMINE_WINNER_CIRCUIT_URL=
-
-# Build the program
-arcium build
-
-# Initialize the offchain computation definition once
-yarn workspace @parleyswap/intents setup:devnet
-
-# Run tests
-arcium test -c devnet
+cd app
+pnpm install
+pnpm dev
 ```
-
-The test suite demonstrates complete auction flows for both first-price and Vickrey auction types, including auction creation, encrypted bid submission, and winner determination.
-
-## Technical Implementation
-
-Bids are encrypted using X25519 key exchange with the MXE public key before submission. The auction state stores five encrypted values on-chain: highest bid, highest bidder (as `SerializedSolanaPublicKey`), second-highest bid, and bid count.
-
-Key properties:
-
-- **Bid secrecy**: Individual bid amounts remain encrypted throughout the auction lifecycle
-- **Distributed computation**: Arcium nodes jointly compare and update encrypted auction state
-- **Selective revelation**: Only the winner and payment amount are revealed, not the losing bids
-
-## Implementation Details
-
-### The Sealed Bid Problem
-
-**Conceptual Challenge**: How do you find the maximum value in a set without revealing any individual values?
-
-Traditional approaches all fail:
-
-- **Encrypt then decrypt**: Someone holds the decryption key and can see all bids
-- **Trusted auctioneer**: Requires trusting the platform not to leak or exploit bid information
-- **Commit-reveal**: Bidders can see others' bids before revealing, enabling strategic behavior
-
-**The Question**: Can we compare encrypted bids and track the highest one without ever decrypting individual values?
-
-### The Encrypted Auction State Pattern
-
-Sealed-bid auction demonstrates storing encrypted comparison state in Anchor accounts:
-
-```rust
-pub struct AuctionState {
-    pub highest_bid: u64,
-    pub highest_bidder: SerializedSolanaPublicKey,  // Winner pubkey (lo/hi u128 pair)
-    pub second_highest_bid: u64,  // Required for Vickrey auctions
-    pub bid_count: u16,
-}
-```
-
-**Why `SerializedSolanaPublicKey`?** Solana public keys are 32 bytes, but Arcis field elements are smaller. `SerializedSolanaPublicKey` is a built-in type that handles the lo/hi u128 splitting automatically.
-
-**On-chain storage**: The encrypted state is stored as `[[u8; 32]; 5]` - five 32-byte ciphertexts representing each field.
-
-> Learn more about [Arcis Types](https://docs.arcium.com/developers/arcis/types) for encrypted value handling.
-
-### The Bid Comparison Logic
-
-**MPC instruction** (runs inside encrypted computation):
-
-```rust
-pub fn place_bid(
-    bid_ctxt: Enc<Shared, Bid>,       // Bidder's encrypted bid
-    state_ctxt: Enc<Mxe, AuctionState>, // Current encrypted auction state
-) -> Enc<Mxe, AuctionState> {
-    let bid = bid_ctxt.to_arcis();      // Decrypt in MPC (never exposed)
-    let mut state = state_ctxt.to_arcis();
-
-    if bid.amount > state.highest_bid {
-        // New highest bid - shift current highest to second place
-        state.second_highest_bid = state.highest_bid;
-        state.highest_bid = bid.amount;
-        state.highest_bidder = bid.bidder;
-    } else if bid.amount > state.second_highest_bid {
-        // New second-highest bid
-        state.second_highest_bid = bid.amount;
-    }
-
-    state.bid_count += 1;
-    state_ctxt.owner.from_arcis(state)  // Re-encrypt updated state
-}
-```
-
-**Key insight**: The comparison `bid.amount > state.highest_bid` happens inside MPC - decrypted values never leave the secure environment.
-
-### First-Price vs Vickrey Auctions
-
-This example supports two auction mechanisms with different economic properties:
-
-**First-price auction**: Winner pays their bid amount.
-
-```rust
-pub fn determine_winner_first_price(state_ctxt: Enc<Mxe, AuctionState>) -> AuctionResult {
-    let state = state_ctxt.to_arcis();
-    AuctionResult {
-        winner: state.highest_bidder,
-        payment_amount: state.highest_bid,  // Pay your bid
-    }.reveal()
-}
-```
-
-**Vickrey (second-price) auction**: Winner pays the second-highest bid.
-
-```rust
-pub fn determine_winner_vickrey(state_ctxt: Enc<Mxe, AuctionState>) -> AuctionResult {
-    let state = state_ctxt.to_arcis();
-    AuctionResult {
-        winner: state.highest_bidder,
-        payment_amount: state.second_highest_bid,  // Pay second-highest
-    }.reveal()
-}
-```
-
-**Why Vickrey matters**: In a Vickrey auction, bidding your true valuation is the dominant strategy - you can't benefit from bidding lower (you might lose) or higher (you'd overpay). This incentive-compatibility property, discovered by economist William Vickrey (Nobel Prize 1996), is widely used in ad auctions (Google, Meta) and spectrum auctions.
-
-### When to Use This Pattern
-
-Apply sealed-bid auctions when:
-
-- **Bid privacy is critical**: Prevent competitors from seeing and reacting to bids
-- **Strategic behavior is harmful**: Eliminate sniping, bid shading, and collusion
-- **Verifiable fairness is required**: Prove the winner determination was correct without revealing losing bids
-- **Multiple pricing mechanisms**: Need flexibility between first-price and second-price rules
-
-**Example applications**: NFT auctions, ad bidding systems, procurement contracts, treasury bond auctions, spectrum license sales.
-
-This pattern extends to any scenario requiring private comparison and selection: hiring decisions, grant allocations, or matching markets where selection criteria should remain confidential.
-
-## Known Limitations
-
-**`min_bid` not enforced against encrypted bids.** The `min_bid` field is stored on-chain but never checked -- on-chain validation is impossible (the bid is encrypted), and circuit-side validation would require passing `min_bid` as a plaintext argument. For production, pass `min_bid` into the circuit and compare before updating state.
-
-**No per-bidder deduplication.** A bidder can submit multiple bids. This is non-exploitable: in Vickrey mode, duplicate bids can only increase the second-highest price (hurting the bidder). In first-price mode, the bidder always pays their highest bid regardless. The `bid_count` field reflects total bids, not unique bidders.

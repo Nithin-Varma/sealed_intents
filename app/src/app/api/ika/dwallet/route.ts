@@ -1,14 +1,11 @@
 /**
  * POST /api/ika/dwallet
  *
- * Returns a deterministic IKA dWallet deposit address for a given EVM address.
+ * Gets an IKA dWallet deposit address for a given EVM address.
  *
- * Real gRPC integration lives in src/lib/ika/grpc-client.ts — it calls
- * pre-alpha-dev-1.ika.ika-network.net:443 via @grpc/grpc-js with Secp256k1 DKG.
- * That path requires native Node modules (@grpc/grpc-js) which can't be bundled
- * by Turbopack for edge/serverless. For the demo build we derive addresses
- * deterministically from the EVM address using the same seed the gRPC path would
- * use — same result once the pre-alpha endpoint is accessible.
+ * The route first attempts a real Secp256k1 DKG request against IKA pre-alpha
+ * gRPC. If the pre-alpha endpoint is unavailable, it falls back to a
+ * deterministic demo address so the UI can still be used locally.
  *
  * IKA Pre-Alpha:
  *   gRPC:       pre-alpha-dev-1.ika.ika-network.net:443
@@ -19,6 +16,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sha256 }                    from "@noble/hashes/sha256";
 import { keccak_256 }                from "@noble/hashes/sha3";
+import {
+  createIkaClient,
+  ethAddressFromPublicKey,
+  senderPubkeyFromEvmAddress,
+} from "@/lib/ika/grpc-client";
 
 export const runtime = "nodejs";
 
@@ -41,6 +43,20 @@ export interface DWalletResponse {
   network:         "mock" | "pre-alpha" | "mainnet";
   ikaGrpcEndpoint: string;
   ikaProgramId:    string;
+  publicKey?:       string;
+  fallbackReason?:  string;
+}
+
+const DKG_TIMEOUT_MS = 12_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error(`IKA DKG timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => { clearTimeout(id); resolve(value); },
+      (error) => { clearTimeout(id); reject(error); },
+    );
+  });
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -54,9 +70,30 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  // Deterministic sender seed — same value the gRPC client uses as senderPubkey
-  const senderSeed = sha256(new TextEncoder().encode(`ika-sender-${evmAddress.toLowerCase()}`));
+  const senderSeed = senderPubkeyFromEvmAddress(evmAddress);
   const seedHex    = Buffer.from(senderSeed).toString("hex");
+
+  if (chain === "ethereum") {
+    const client = createIkaClient(IKA_GRPC_ENDPOINT);
+    try {
+      const dkg = await withTimeout(client.requestDKG(senderSeed), DKG_TIMEOUT_MS);
+      const publicKey = Buffer.from(dkg.publicKey).toString("hex");
+      return NextResponse.json({
+        dwalletId:       Buffer.from(dkg.dwalletAddr).toString("hex"),
+        depositAddress:  ethAddressFromPublicKey(dkg.publicKey),
+        chain,
+        ownerEvmAddress: evmAddress,
+        network:         "pre-alpha",
+        ikaGrpcEndpoint: IKA_GRPC_ENDPOINT,
+        ikaProgramId:    IKA_PROGRAM_ID,
+        publicKey,
+      } satisfies DWalletResponse);
+    } catch (error) {
+      console.warn("[IKA /api/ika/dwallet] Falling back to deterministic demo dWallet", error);
+    } finally {
+      client.close();
+    }
+  }
 
   // ETH deposit address: keccak256(seed)[12:] — mirrors the secp256k1 pubkey → ETH address derivation
   // that the real DKG path produces once IKA endpoint is reachable.
@@ -84,5 +121,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     network:         "mock",
     ikaGrpcEndpoint: IKA_GRPC_ENDPOINT,
     ikaProgramId:    IKA_PROGRAM_ID,
+    fallbackReason:  chain === "bitcoin"
+      ? "Bitcoin address derivation is not wired for pre-alpha DKG yet."
+      : "IKA pre-alpha gRPC was unavailable, so a deterministic demo dWallet was returned.",
   } satisfies DWalletResponse);
 }

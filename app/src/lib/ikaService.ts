@@ -62,11 +62,21 @@ export interface DWalletInfo {
   network: "mock" | "pre-alpha" | "mainnet";
   ikaGrpcEndpoint: string;
   ikaProgramId: string;
+  publicKey?: string;
+  fallbackReason?: string;
 }
 
 export interface SettlementResult {
   sourceTxHash: string;  // ETH/BTC tx hash
   solanaTxSig:  string;  // Solana confirmation
+}
+
+export interface DepositStatus {
+  confirmed: boolean;
+  status: "confirmed" | "waiting" | "missing_rpc" | "rpc_error" | "unsupported_chain";
+  message?: string;
+  balanceWei?: string;
+  expectedWei?: string;
 }
 
 // ─── Client → API route helpers ───────────────────────────────────────────────
@@ -122,6 +132,23 @@ export async function requestSettlementSign(
     throw new Error((err as { error?: string }).error ?? "Failed to request co-signature");
   }
   return res.json() as Promise<SettlementResult>;
+}
+
+export async function checkDepositStatus(
+  chain: IkaChain,
+  depositAddress: string,
+  expectedAmount?: string,
+): Promise<DepositStatus> {
+  const res = await fetch("/api/ika/deposit-status", {
+    method:  "POST",
+    headers: { "Content-Type": "application/json" },
+    body:    JSON.stringify({ chain, depositAddress, expectedAmount }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: "Deposit monitor failed" }));
+    throw new Error((err as { error?: string; message?: string }).error ?? (err as { message?: string }).message ?? "Deposit monitor failed");
+  }
+  return res.json() as Promise<DepositStatus>;
 }
 
 // ─── Utilities ────────────────────────────────────────────────────────────────

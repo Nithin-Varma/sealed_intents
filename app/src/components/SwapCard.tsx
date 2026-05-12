@@ -17,7 +17,7 @@ import { useTokenPrices, getTokenPrice } from "@/lib/useTokenPrices";
 import { useUmbra } from "@/lib/useUmbra";
 import { type SourceChain, CHAIN_DEFS, isValidSolanaAddress } from "@/lib/chains";
 import { useEvmWallet } from "@/lib/useEvmWallet";
-import { getOrCreateDWallet, shortAddr, chainNativeAsset, type DWalletInfo } from "@/lib/ikaService";
+import { checkDepositStatus, getOrCreateDWallet, shortAddr, chainNativeAsset, type DepositStatus, type DWalletInfo } from "@/lib/ikaService";
 
 interface SwapCardProps {
   connected: boolean;
@@ -232,9 +232,13 @@ function CrossChainCard({ sourceChain }: { sourceChain: Exclude<SourceChain, "so
   const [copied,       setCopied]       = useState(false);
   const [step,         setStep]         = useState<"form" | "deposit" | "monitoring">("form");
   const [monitorSecs,  setMonitorSecs]  = useState(0);
+  const [depositStatus, setDepositStatus] = useState<DepositStatus | null>(null);
 
   const addrValid = isValidSolanaAddress(receiveAddr);
   const amtValid  = parseFloat(amount) > 0;
+  const liveIka = dWallet?.network === "pre-alpha";
+  const depositConfirmed = liveIka ? depositStatus?.confirmed === true : monitorSecs >= 4;
+  const monitorPhase = !depositConfirmed ? 0 : monitorSecs >= 12 ? 3 : monitorSecs >= 8 ? 2 : 1;
 
   /* Fetch dWallet whenever EVM connects */
   useEffect(() => {
@@ -256,10 +260,32 @@ function CrossChainCard({ sourceChain }: { sourceChain: Exclude<SourceChain, "so
 
   /* Start monitoring ticker when user enters monitoring step */
   useEffect(() => {
-    if (step !== "monitoring") { setMonitorSecs(0); return; }
+    if (step !== "monitoring") { setMonitorSecs(0); setDepositStatus(null); return; }
     const id = setInterval(() => setMonitorSecs((s) => s + 1), 1000);
     return () => clearInterval(id);
   }, [step]);
+
+  useEffect(() => {
+    if (step !== "monitoring" || !dWallet || dWallet.network !== "pre-alpha") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const status = await checkDepositStatus(sourceChain, dWallet.depositAddress, amount);
+        if (!cancelled) setDepositStatus(status);
+      } catch (error) {
+        if (!cancelled) {
+          setDepositStatus({
+            confirmed: false,
+            status: "rpc_error",
+            message: error instanceof Error ? error.message : "Deposit monitor failed",
+          });
+        }
+      }
+    };
+    void poll();
+    const id = setInterval(poll, 4000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, [amount, dWallet, sourceChain, step]);
 
   const TARGET_ASSETS = ["SOL", "USDC", "JTO"];
 
@@ -548,34 +574,67 @@ function CrossChainCard({ sourceChain }: { sourceChain: Exclude<SourceChain, "so
                 <PulseDot color="var(--pos)" size={6} />
                 <span style={{ fontSize: 13, fontWeight: 550, color: "var(--text)" }}>Monitoring {nativeAsset} deposit</span>
               </div>
-              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>Waiting for on-chain confirmation · {monitorSecs}s elapsed</div>
+              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                {monitorPhase === 0
+                  ? liveIka
+                    ? `${depositStatus?.message ?? "Waiting for live ETH deposit confirmation"} · ${monitorSecs}s elapsed`
+                    : `Waiting for demo confirmation · ${monitorSecs}s elapsed`
+                  : monitorPhase === 1
+                    ? "Deposit observed · requesting IKA co-sign"
+                    : monitorPhase === 2
+                      ? "Co-sign ready · running sealed solver auction"
+                      : "Swap route settled · demo complete"}
+              </div>
             </div>
 
             {/* Steps */}
             <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: 0 }}>
               {[
-                { label: `${nativeAsset} sent to dWallet`,         status: "waiting",  sub: `${dWallet.depositAddress.slice(0,14)}…` },
-                { label: "IKA 2PC-MPC co-sign",                    status: "pending",  sub: "Awaiting deposit confirmation" },
-                { label: `Sealed intent → solver auction`,          status: "pending",  sub: "Arcium MPC · blind bids" },
-                { label: `${targetAsset} delivered to your address`, status: "pending", sub: shortAddr(receiveAddr, 8) },
-              ].map((s, i) => (
+                {
+                  label: `${nativeAsset} sent to dWallet`,
+                  sub: monitorPhase === 0
+                    ? liveIka
+                      ? depositStatus?.status === "missing_rpc"
+                        ? "Set ETH_RPC_URL to monitor this address"
+                        : `${dWallet.depositAddress.slice(0,14)}…`
+                      : `${dWallet.depositAddress.slice(0,14)}…`
+                    : "Deposit confirmation observed",
+                },
+                {
+                  label: "IKA 2PC-MPC co-sign",
+                  sub: monitorPhase < 1 ? "Awaiting deposit confirmation" : monitorPhase === 1 ? "Network share signing" : "Co-signature ready",
+                },
+                {
+                  label: `Sealed intent → solver auction`,
+                  sub: monitorPhase < 2 ? "Arcium MPC · blind bids" : monitorPhase === 2 ? "Selecting best solver fill" : "Winning solver selected",
+                },
+                {
+                  label: `${targetAsset} delivered to your address`,
+                  sub: monitorPhase < 3 ? shortAddr(receiveAddr, 8) : `Delivered to ${shortAddr(receiveAddr, 8)}`,
+                },
+              ].map((s, i) => {
+                const done = i < monitorPhase;
+                const active = i === monitorPhase && monitorPhase < 3;
+                return (
                 <div key={i} style={{ display: "flex", gap: 12, paddingBottom: i < 3 ? 16 : 0, position: "relative" }}>
                   {/* Connector line */}
-                  {i < 3 && <div style={{ position: "absolute", left: 11, top: 24, bottom: 0, width: 1, background: "var(--hair-strong)" }} />}
+                  {i < 3 && <div style={{ position: "absolute", left: 11, top: 24, bottom: 0, width: 1, background: done ? "var(--pos)" : "var(--hair-strong)" }} />}
                   {/* Status dot */}
-                  <div style={{ width: 22, height: 22, borderRadius: "50%", flexShrink: 0, border: `1.5px solid ${i === 0 ? "var(--iris-300)" : "var(--hair-stronger)"}`, background: i === 0 ? "var(--iris-25)" : "var(--bg-elev-1)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    {i === 0 ? (
+                  <div style={{ width: 22, height: 22, borderRadius: "50%", flexShrink: 0, border: `1.5px solid ${done ? "var(--pos)" : active ? "var(--iris-300)" : "var(--hair-stronger)"}`, background: done ? "rgba(63,211,141,0.1)" : active ? "var(--iris-25)" : "var(--bg-elev-1)", display: "flex", alignItems: "center", justifyContent: "center", color: done ? "var(--pos)" : "inherit" }}>
+                    {done ? (
+                      <ICheck s={11} />
+                    ) : active ? (
                       <span className="spin" style={{ display: "block", width: 8, height: 8, border: "1.5px solid var(--iris-100)", borderTopColor: "var(--iris-300)", borderRadius: "50%" }} />
                     ) : (
                       <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--text-faint)", display: "block" }} />
                     )}
                   </div>
                   <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 500, color: i === 0 ? "var(--text)" : "var(--text-mute)", marginBottom: 2 }}>{s.label}</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 500, color: done || active ? "var(--text)" : "var(--text-mute)", marginBottom: 2 }}>{s.label}</div>
                     <div style={{ fontSize: 11, color: "var(--text-dim)" }}>{s.sub}</div>
                   </div>
                 </div>
-              ))}
+              );})}
             </div>
 
             {/* Deposit address reminder */}
@@ -589,6 +648,11 @@ function CrossChainCard({ sourceChain }: { sourceChain: Exclude<SourceChain, "so
                 {copied ? "Copied ✓" : "Copy address"}
               </button>
               <button onClick={() => setStep("form")} className="btn btn-ghost" style={{ flex: 1, fontSize: 12 }}>Cancel</button>
+            </div>
+            <div style={{ padding: "0 20px 18px", marginTop: -8, fontSize: 10.5, color: "var(--text-dim)", lineHeight: 1.45 }}>
+              {liveIka
+                ? "Live Ika mode: dWallet creation uses Ika pre-alpha DKG. Deposit confirmation is read from your configured ETH_RPC_URL."
+                : "Demo mode: Ika pre-alpha was unavailable, so this uses a deterministic mock dWallet address and simulated confirmations."}
             </div>
           </div>
         </div>
