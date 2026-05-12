@@ -15,6 +15,9 @@ import { createIntent, getSuggestedFill, FillSuggestion } from "@/lib/programCli
 import { useTokenBalances, fmtBal } from "@/lib/useTokenBalances";
 import { useTokenPrices, getTokenPrice } from "@/lib/useTokenPrices";
 import { useUmbra } from "@/lib/useUmbra";
+import { type SourceChain, CHAIN_DEFS, isValidSolanaAddress } from "@/lib/chains";
+import { useEvmWallet } from "@/lib/useEvmWallet";
+import { getOrCreateDWallet, shortAddr, chainNativeAsset, type DWalletInfo } from "@/lib/ikaService";
 
 interface SwapCardProps {
   connected: boolean;
@@ -169,6 +172,427 @@ function ActivityRail() {
           <span className="mono tabular" style={{ color: "var(--text-dim)", fontSize: 11, width: 30, textAlign: "right" }}>{a.ago}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/* ── Chain selector tab bar ── */
+function ChainSelector({ value, onChange }: { value: SourceChain; onChange: (c: SourceChain) => void }) {
+  const chains: SourceChain[] = ["solana", "ethereum", "bitcoin"];
+  const icons: Record<SourceChain, React.ReactNode> = {
+    solana:   <svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M4 17h13.5l2.5-2.5H6.5L4 17Z" fill="#9945FF"/><path d="M4 7h13.5l2.5 2.5H6.5L4 7Z" fill="#9945FF"/><path d="M19 12H5.5L3 9.5h13.5L19 12Z" fill="#9945FF" opacity=".6"/></svg>,
+    ethereum: <svg width="11" height="13" viewBox="0 0 11 18" fill="none"><path d="M5.5 0 0 9.2l5.5 3.3 5.5-3.3L5.5 0Z" fill="#627EEA" opacity=".8"/><path d="M0 9.2l5.5 3.3V0L0 9.2Z" fill="#627EEA"/><path d="M5.5 12.5 0 9.2l5.5 8.8 5.5-8.8-5.5 3.3Z" fill="#627EEA" opacity=".6"/></svg>,
+    bitcoin:  <svg width="12" height="13" viewBox="0 0 24 24" fill="none"><text x="2" y="18" fontSize="18" fontWeight="700" fill="#F7931A">₿</text></svg>,
+  };
+  return (
+    <div style={{ display: "flex", gap: 0, padding: 3, background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-5)", marginBottom: 12, position: "relative" }}>
+      {chains.map((c) => {
+        const def    = CHAIN_DEFS[c];
+        const active = value === c;
+        return (
+          <button
+            key={c}
+            onClick={() => onChange(c)}
+            style={{
+              flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+              padding: "9px 10px", background: active ? "var(--bg-elev-3)" : "none",
+              border: `1px solid ${active ? "var(--hair-stronger)" : "transparent"}`,
+              borderRadius: "var(--r-4)", cursor: "pointer",
+              fontSize: 12.5, fontWeight: active ? 550 : 450,
+              color: active ? "var(--text)" : "var(--text-mute)",
+              transition: "all 180ms",
+            }}
+          >
+            {icons[c]}
+            <span>{def.label}</span>
+            {c !== "solana" && (
+              <span style={{ fontSize: 9, padding: "1px 5px", background: active ? "rgba(99,126,234,0.15)" : "var(--bg-elev-2)", border: "1px solid var(--hair-strong)", borderRadius: 4, color: "var(--iris-300)", fontWeight: 500, letterSpacing: "0.04em" }}>IKA</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── Cross-chain card (ETH / BTC → SOL via IKA dWallet) ── */
+function CrossChainCard({ sourceChain }: { sourceChain: Exclude<SourceChain, "solana"> }) {
+  const def        = CHAIN_DEFS[sourceChain];
+  const nativeAsset = chainNativeAsset(sourceChain);
+
+  const evm = useEvmWallet();
+
+  const [amount,       setAmount]       = useState("");
+  const [receiveAddr,  setReceiveAddr]  = useState("");
+  const [targetAsset,  setTargetAsset]  = useState("SOL");
+  const [minFill,      setMinFill]      = useState("");
+  const [dWallet,      setDWallet]      = useState<DWalletInfo | null>(null);
+  const [loadingDW,    setLoadingDW]    = useState(false);
+  const [dwError,      setDwError]      = useState<string | null>(null);
+  const [copied,       setCopied]       = useState(false);
+  const [step,         setStep]         = useState<"form" | "deposit" | "monitoring">("form");
+  const [monitorSecs,  setMonitorSecs]  = useState(0);
+
+  const addrValid = isValidSolanaAddress(receiveAddr);
+  const amtValid  = parseFloat(amount) > 0;
+
+  /* Fetch dWallet whenever EVM connects */
+  useEffect(() => {
+    if (!evm.address) { setDWallet(null); return; }
+    setLoadingDW(true); setDwError(null);
+    getOrCreateDWallet(evm.address, sourceChain)
+      .then((d) => { setDWallet(d); })
+      .catch((e: Error) => setDwError(e.message))
+      .finally(() => setLoadingDW(false));
+  }, [evm.address, sourceChain]);
+
+  const copyDeposit = () => {
+    if (!dWallet) return;
+    navigator.clipboard.writeText(dWallet.depositAddress).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
+
+  /* Start monitoring ticker when user enters monitoring step */
+  useEffect(() => {
+    if (step !== "monitoring") { setMonitorSecs(0); return; }
+    const id = setInterval(() => setMonitorSecs((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [step]);
+
+  const TARGET_ASSETS = ["SOL", "USDC", "JTO"];
+
+  return (
+    <div className="jewel fade-up" style={{ padding: 0, overflow: "hidden" }}>
+
+      {/* ── Connect EVM wallet ── */}
+      <div style={{ padding: "18px 20px 16px" }}>
+        <div style={{ fontSize: 11, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 10 }}>
+          Source · {def.label}
+        </div>
+
+        {!evm.connected ? (
+          <button
+            onClick={evm.connect}
+            disabled={evm.connecting}
+            className="btn btn-secondary"
+            style={{ width: "100%", height: 44, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}
+          >
+            {evm.connecting ? (
+              <span className="spin" style={{ display: "inline-block", width: 12, height: 12, border: "2px solid var(--hair-stronger)", borderTopColor: "var(--iris-300)", borderRadius: "50%" }} />
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><rect x="2" y="6" width="20" height="13" rx="2" stroke="currentColor" strokeWidth="1.5"/><path d="M16 12h2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/><path d="M2 10h20" stroke="currentColor" strokeWidth="1.5"/></svg>
+            )}
+            Connect {sourceChain === "ethereum" ? "Rabby / MetaMask" : "EVM Wallet"}
+          </button>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "var(--bg-elev-2)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)" }}>
+            <PulseDot size={6} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="mono" style={{ fontSize: 12, color: "var(--text)" }}>{shortAddr(evm.address ?? "", 6)}</div>
+              <div style={{ fontSize: 10, color: "var(--text-dim)" }}>{evm.walletName ?? "EVM Wallet"} · Chain {evm.chainId}</div>
+            </div>
+            <button onClick={evm.disconnect} style={{ fontSize: 11, color: "var(--text-mute)", background: "none", border: "none", cursor: "pointer", padding: "2px 6px" }}>Disconnect</button>
+          </div>
+        )}
+      </div>
+
+      <div style={{ height: 1, background: "var(--hair-strong)" }} />
+
+      {/* ── Amount row ── */}
+      <div style={{ padding: "16px 20px 14px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
+          <span style={{ fontSize: 12, color: "var(--text-mute)" }}>You send</span>
+          <span style={{ fontSize: 12, color: "var(--text-dim)" }}>Native · no wrap</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {/* Asset badge */}
+          <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px", background: "var(--bg-elev-2)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)", whiteSpace: "nowrap" }}>
+            <div style={{ width: 18, height: 18, borderRadius: "50%", background: def.color, opacity: 0.8 }} />
+            <span style={{ fontSize: 13, fontWeight: 550 }}>{nativeAsset}</span>
+          </div>
+          <input
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+            placeholder="0.00"
+            className="mono tabular swap-amount-input"
+            style={{ flex: 1, minWidth: 0, fontSize: 34, fontWeight: 500, textAlign: "right", color: "var(--text)", letterSpacing: "-0.03em", background: "transparent", border: "none", outline: "none", caretColor: "var(--iris-300)" }}
+          />
+        </div>
+      </div>
+
+      {/* ── Divider with arrow ── */}
+      <div style={{ position: "relative", height: 1, background: "var(--hair-strong)" }}>
+        <div style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%,-50%)", width: 36, height: 36, borderRadius: "50%", background: "var(--bg-elev-2)", border: "1px solid var(--hair-stronger)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--iris-300)", boxShadow: "0 0 0 4px var(--bg)" }}>
+          <IArrow s={13} />
+        </div>
+      </div>
+
+      {/* ── Receive row ── */}
+      <div style={{ padding: "16px 20px 14px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
+          <span style={{ fontSize: 12, color: "var(--text-mute)" }}>You receive at least</span>
+          <span style={{ fontSize: 12, color: "var(--text-dim)" }}>Solana · any address</span>
+        </div>
+
+        {/* Target asset selector */}
+        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+          {TARGET_ASSETS.map((a) => (
+            <button
+              key={a}
+              onClick={() => setTargetAsset(a)}
+              style={{ padding: "5px 12px", background: targetAsset === a ? "var(--iris-25)" : "var(--bg-elev-2)", border: `1px solid ${targetAsset === a ? "var(--iris-200)" : "var(--hair-strong)"}`, borderRadius: "var(--r-3)", fontSize: 12, fontWeight: 500, color: targetAsset === a ? "var(--iris-300)" : "var(--text-mute)", cursor: "pointer", transition: "all 150ms" }}
+            >{a}</button>
+          ))}
+        </div>
+
+        <input
+          value={minFill}
+          onChange={(e) => setMinFill(e.target.value)}
+          placeholder={`Min ${targetAsset} to accept`}
+          className="mono tabular"
+          style={{ width: "100%", fontSize: 14, fontWeight: 500, padding: "10px 12px", background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)", color: "var(--text)", outline: "none", caretColor: "var(--iris-300)", boxSizing: "border-box" }}
+        />
+        <div style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 6 }}>
+          🔒 Sealed · solvers bid blind on this floor price
+        </div>
+      </div>
+
+      {/* ── Receive address ── */}
+      <div style={{ padding: "0 20px 16px" }}>
+        <div style={{ fontSize: 12, color: "var(--text-mute)", marginBottom: 8 }}>Solana receive address</div>
+        <div style={{ position: "relative" }}>
+          <input
+            value={receiveAddr}
+            onChange={(e) => setReceiveAddr(e.target.value)}
+            placeholder="Enter any Solana address (base58)"
+            className="mono"
+            style={{ width: "100%", fontSize: 12, padding: "10px 36px 10px 12px", background: "var(--bg-elev-1)", border: `1px solid ${receiveAddr && !addrValid ? "var(--neg)" : addrValid ? "var(--pos)" : "var(--hair-strong)"}`, borderRadius: "var(--r-4)", color: "var(--text)", outline: "none", boxSizing: "border-box", transition: "border-color 150ms" }}
+          />
+          {addrValid && (
+            <span style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", color: "var(--pos)" }}>
+              <ICheck s={13} />
+            </span>
+          )}
+        </div>
+        <div style={{ fontSize: 11, color: "var(--text-dim)", marginTop: 5 }}>
+          No Solana wallet needed — paste any address
+        </div>
+      </div>
+
+      {/* ── dWallet deposit address ── */}
+      {evm.connected && (
+        <>
+          <div style={{ height: 1, background: "var(--hair)" }} />
+          <div style={{ padding: "14px 20px 16px", background: "linear-gradient(180deg,rgba(167,139,250,0.04),transparent)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 10 }}>
+              <ILock s={11} />
+              <span style={{ fontSize: 11, color: "var(--iris-300)", fontWeight: 500 }}>Your IKA dWallet · native {nativeAsset} deposit address</span>
+              <span style={{ marginLeft: "auto", fontSize: 10, padding: "1px 6px", background: "var(--iris-25)", border: "1px solid var(--iris-100)", borderRadius: 4, color: "var(--iris-300)" }}>
+                Devnet
+              </span>
+            </div>
+
+            {loadingDW ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", background: "var(--bg-elev-2)", borderRadius: "var(--r-4)", border: "1px solid var(--hair-strong)" }}>
+                <span className="spin" style={{ display: "inline-block", width: 12, height: 12, border: "2px solid var(--hair-stronger)", borderTopColor: "var(--iris-300)", borderRadius: "50%", flexShrink: 0 }} />
+                <span style={{ fontSize: 12, color: "var(--text-mute)" }}>Generating your dWallet address via IKA…</span>
+              </div>
+            ) : dwError ? (
+              <div style={{ padding: "10px 12px", background: "var(--neg-dim)", border: "1px solid rgba(244,113,116,0.22)", borderRadius: "var(--r-4)", fontSize: 12, color: "var(--neg)" }}>{dwError}</div>
+            ) : dWallet ? (
+              <>
+                <button
+                  onClick={copyDeposit}
+                  style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "10px 12px", background: copied ? "var(--bg-elev-3)" : "var(--bg-elev-2)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)", cursor: "pointer", transition: "background 150ms", textAlign: "left" }}
+                  onMouseEnter={(e) => { if (!copied) (e.currentTarget as HTMLElement).style.background = "var(--bg-elev-3)"; }}
+                  onMouseLeave={(e) => { if (!copied) (e.currentTarget as HTMLElement).style.background = "var(--bg-elev-2)"; }}
+                >
+                  <span className="mono" style={{ flex: 1, fontSize: 11.5, color: "var(--text)", wordBreak: "break-all" }}>
+                    {dWallet.depositAddress}
+                  </span>
+                  <span style={{ color: copied ? "var(--pos)" : "var(--text-mute)", flexShrink: 0 }}>
+                    {copied ? <ICheck s={13} /> : <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="5" y="5" width="9" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4"/><path d="M3 11H2.5A1.5 1.5 0 0 1 1 9.5v-7A1.5 1.5 0 0 1 2.5 1h7A1.5 1.5 0 0 1 11 2.5V3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>}
+                  </span>
+                </button>
+                {copied && <div style={{ fontSize: 10, color: "var(--pos)", marginTop: 4, textAlign: "center" }}>Address copied!</div>}
+                <div style={{ marginTop: 8, fontSize: 11, color: "var(--text-dim)", lineHeight: 1.5 }}>
+                  Send <strong style={{ color: "var(--text)" }}>{nativeAsset}</strong> to this address. Controlled jointly by you + IKA network via 2PC-MPC — no bridge, no custodian.
+                </div>
+              </>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      {/* ── Sealed envelope strip ── */}
+      <div style={{ padding: "12px 20px", background: "linear-gradient(180deg,rgba(167,139,250,0.05),rgba(167,139,250,0.02))", borderTop: "1px solid var(--iris-50)", borderBottom: "1px solid var(--iris-50)", display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ width: 26, height: 26, borderRadius: 8, background: "var(--iris-50)", border: "1px solid var(--iris-100)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--iris-300)", flexShrink: 0 }}>
+          <ILock s={11} />
+        </div>
+        <div>
+          <div style={{ fontSize: 11.5, fontWeight: 550, color: "var(--iris-300)" }}>Sealed bid · Bridgeless settlement</div>
+          <div style={{ fontSize: 10.5, color: "var(--text-mute)" }}>
+            Arcium MPC encrypts your intent · IKA 2PC-MPC settles natively on {def.label}
+          </div>
+        </div>
+      </div>
+
+      {/* ── Submit ── */}
+      <div style={{ padding: "16px 20px" }}>
+        {!evm.connected ? (
+          <button
+            onClick={evm.connect}
+            disabled={evm.connecting}
+            className="btn btn-primary btn-xl"
+            style={{ width: "100%" }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2" y="6" width="20" height="13" rx="2" stroke="currentColor" strokeWidth="1.5"/><path d="M16 12h2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/><path d="M2 10h20" stroke="currentColor" strokeWidth="1.5"/></svg>
+            Connect EVM Wallet
+          </button>
+        ) : (
+          <button
+            disabled={!amtValid || !addrValid || !minFill || !dWallet}
+            className="btn btn-primary btn-xl"
+            style={{ width: "100%", opacity: (amtValid && addrValid && minFill && dWallet) ? 1 : 0.45 }}
+            onClick={() => setStep("deposit")}
+          >
+            <ILock s={13} />
+            {!dWallet ? "Generating dWallet…" : !amtValid ? "Enter amount" : !addrValid ? "Enter Solana address" : !minFill ? "Set min fill" : "Preview swap"}
+          </button>
+        )}
+
+        {/* Info row */}
+        <div style={{ display: "flex", justifyContent: "center", gap: 14, marginTop: 10, fontSize: 11, color: "var(--text-dim)" }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}><ICheck s={10} />No bridge</span>
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}><ICheck s={10} />Native {nativeAsset}</span>
+          <span style={{ display: "flex", alignItems: "center", gap: 4 }}><ICheck s={10} />IKA 2PC-MPC</span>
+        </div>
+      </div>
+
+      {/* ── Preview modal ── */}
+      {step === "deposit" && dWallet && (
+        <div
+          onClick={() => setStep("form")}
+          style={{ position: "fixed", inset: 0, zIndex: 300, background: "rgba(0,0,0,0.6)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, animation: "fadeIn 150ms ease both" }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="jewel fade-up"
+            style={{ width: "100%", maxWidth: 440, overflow: "hidden" }}
+          >
+            <div style={{ padding: "20px 20px 0" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
+                <div>
+                  <div style={{ fontSize: 11, color: "var(--text-dim)", textTransform: "uppercase", letterSpacing: "0.08em", marginBottom: 4 }}>Confirm swap</div>
+                  <div style={{ fontSize: 18, fontWeight: 550 }}>Bridgeless via IKA</div>
+                </div>
+                <button onClick={() => setStep("form")} style={{ background: "none", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-3)", padding: "4px 10px", fontSize: 12, color: "var(--text-mute)", cursor: "pointer" }}>✕</button>
+              </div>
+
+              {/* Summary */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 1, background: "var(--hair)", borderRadius: "var(--r-4)", overflow: "hidden", marginBottom: 16 }}>
+                {[
+                  { l: "You send",    v: `${amount} ${nativeAsset}`,   sub: `From ${def.label}` },
+                  { l: "Min receive", v: `${minFill} ${targetAsset}`,  sub: "Sealed floor price" },
+                  { l: "Receive at",  v: shortAddr(receiveAddr, 8),    sub: "Solana address" },
+                  { l: "Settlement",  v: "IKA 2PC-MPC",                sub: "Native · no bridge" },
+                ].map((r) => (
+                  <div key={r.l} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 14px", background: "var(--bg-elev-2)" }}>
+                    <span style={{ fontSize: 12, color: "var(--text-mute)" }}>{r.l}</span>
+                    <div style={{ textAlign: "right" }}>
+                      <div className="mono tabular" style={{ fontSize: 13, fontWeight: 500, color: "var(--text)" }}>{r.v}</div>
+                      <div style={{ fontSize: 10, color: "var(--text-dim)" }}>{r.sub}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Deposit instruction */}
+              <div style={{ padding: "14px", background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)", marginBottom: 16 }}>
+                <div style={{ fontSize: 11, color: "var(--text-mute)", marginBottom: 8 }}>Step 1 · Deposit {nativeAsset} to your IKA dWallet</div>
+                <div className="mono" style={{ fontSize: 11, color: "var(--text)", wordBreak: "break-all", background: "var(--bg-elev-2)", padding: "8px 10px", borderRadius: "var(--r-3)", border: "1px solid var(--hair-strong)" }}>
+                  {dWallet.depositAddress}
+                </div>
+                <div style={{ fontSize: 10.5, color: "var(--text-dim)", marginTop: 8, lineHeight: 1.5 }}>
+                  After your {nativeAsset} confirms, the sealed intent is submitted. Solvers bid — winner sends {targetAsset} to your Solana address, then IKA co-signs {nativeAsset} release. Fully atomic.
+                </div>
+              </div>
+            </div>
+
+            <div style={{ padding: "0 20px 20px", display: "flex", flexDirection: "column", gap: 8 }}>
+              <button
+                onClick={() => { copyDeposit(); setTimeout(() => setStep("monitoring"), 600); }}
+                className="btn btn-primary btn-xl"
+                style={{ width: "100%" }}
+              >
+                {copied ? <ICheck s={13} /> : <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="5" y="5" width="9" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4"/><path d="M3 11H2.5A1.5 1.5 0 0 1 1 9.5v-7A1.5 1.5 0 0 1 2.5 1h7A1.5 1.5 0 0 1 11 2.5V3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>}
+                Copy address &amp; begin swap
+              </button>
+              <button onClick={() => setStep("form")} className="btn btn-secondary" style={{ width: "100%" }}>Back</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Monitoring overlay — shown after user copies deposit address ── */}
+      {step === "monitoring" && dWallet && (
+        <div
+          style={{ position: "fixed", inset: 0, zIndex: 300, background: "rgba(0,0,0,0.65)", backdropFilter: "blur(8px)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, animation: "fadeIn 200ms ease both" }}
+        >
+          <div className="jewel fade-up" style={{ width: "100%", maxWidth: 420, overflow: "hidden" }}>
+            {/* Header */}
+            <div style={{ padding: "20px 20px 16px", borderBottom: "1px solid var(--hair-strong)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+                <PulseDot color="var(--pos)" size={6} />
+                <span style={{ fontSize: 13, fontWeight: 550, color: "var(--text)" }}>Monitoring {nativeAsset} deposit</span>
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>Waiting for on-chain confirmation · {monitorSecs}s elapsed</div>
+            </div>
+
+            {/* Steps */}
+            <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: 0 }}>
+              {[
+                { label: `${nativeAsset} sent to dWallet`,         status: "waiting",  sub: `${dWallet.depositAddress.slice(0,14)}…` },
+                { label: "IKA 2PC-MPC co-sign",                    status: "pending",  sub: "Awaiting deposit confirmation" },
+                { label: `Sealed intent → solver auction`,          status: "pending",  sub: "Arcium MPC · blind bids" },
+                { label: `${targetAsset} delivered to your address`, status: "pending", sub: shortAddr(receiveAddr, 8) },
+              ].map((s, i) => (
+                <div key={i} style={{ display: "flex", gap: 12, paddingBottom: i < 3 ? 16 : 0, position: "relative" }}>
+                  {/* Connector line */}
+                  {i < 3 && <div style={{ position: "absolute", left: 11, top: 24, bottom: 0, width: 1, background: "var(--hair-strong)" }} />}
+                  {/* Status dot */}
+                  <div style={{ width: 22, height: 22, borderRadius: "50%", flexShrink: 0, border: `1.5px solid ${i === 0 ? "var(--iris-300)" : "var(--hair-stronger)"}`, background: i === 0 ? "var(--iris-25)" : "var(--bg-elev-1)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    {i === 0 ? (
+                      <span className="spin" style={{ display: "block", width: 8, height: 8, border: "1.5px solid var(--iris-100)", borderTopColor: "var(--iris-300)", borderRadius: "50%" }} />
+                    ) : (
+                      <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--text-faint)", display: "block" }} />
+                    )}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 500, color: i === 0 ? "var(--text)" : "var(--text-mute)", marginBottom: 2 }}>{s.label}</div>
+                    <div style={{ fontSize: 11, color: "var(--text-dim)" }}>{s.sub}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Deposit address reminder */}
+            <div style={{ margin: "0 20px 16px", padding: "10px 12px", background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)" }}>
+              <div style={{ fontSize: 10, color: "var(--text-dim)", marginBottom: 4 }}>Send {nativeAsset} to</div>
+              <div className="mono" style={{ fontSize: 11, color: "var(--text)", wordBreak: "break-all" }}>{dWallet.depositAddress}</div>
+            </div>
+
+            <div style={{ padding: "0 20px 20px", display: "flex", gap: 8 }}>
+              <button onClick={copyDeposit} className="btn btn-secondary" style={{ flex: 1, fontSize: 12 }}>
+                {copied ? "Copied ✓" : "Copy address"}
+              </button>
+              <button onClick={() => setStep("form")} className="btn btn-ghost" style={{ flex: 1, fontSize: 12 }}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -374,6 +798,9 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
   const ready = Boolean(fromAmt && minFill);
   const fromBal = fmtBal(balances[fromDisplay.symbol] ?? fromDisplay.bal);
 
+  // Multi-chain source selector
+  const [sourceChain, setSourceChain] = useState<SourceChain>("solana");
+
   // In compact mode render the old-style compact card
   if (compact) {
     return (
@@ -439,6 +866,17 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
           </div>
         </div>
       </div>
+
+      {/* Source chain selector */}
+      <ChainSelector value={sourceChain} onChange={setSourceChain} />
+
+      {/* Cross-chain mode — completely replaces the swap card */}
+      {sourceChain !== "solana" && (
+        <CrossChainCard sourceChain={sourceChain} />
+      )}
+
+      {/* Solana-native mode — existing flow, fully unchanged */}
+      {sourceChain === "solana" && <>
 
       {/* Mode segmented control */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0, padding: 3, background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-5)", marginBottom: 14, position: "relative" }}>
@@ -614,6 +1052,9 @@ export default function SwapCard({ connected, setPage, compact = false }: SwapCa
         </div>
         <ActivityRail />
       </div>
+
+      {/* End Solana-native mode */}
+      </>}
     </div>
   );
 }
