@@ -170,7 +170,7 @@ export default function HomePage({ setPage, connected: _connected }: HomePagePro
     <div>
       {/* HERO */}
       <section className="hero-section" style={{ position: "relative", padding: "48px 24px 64px", overflow: "hidden" }}>
-        <div className="bg-aurora" />
+        
         <div className="container" style={{ position: "relative", zIndex: 1 }}>
           <div className="grid-hero">
             {/* Left: copy */}
