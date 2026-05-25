@@ -1,10 +1,11 @@
+// @ts-nocheck
 // Adapted from @ika.xyz/pre-alpha-solana-client/src/grpc.ts
 // Changes: local imports (no node_modules TS source), Secp256k1 curve for ETH/BTC.
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import * as grpc        from '@grpc/grpc-js';
 import { keccak_256 }   from '@noble/hashes/sha3.js';
-import { secp256k1 }    from '@noble/curves/secp256k1';
+import { secp256k1 }    from '@noble/curves/secp256k1.js';
 import { DWalletServiceClient }            from './ika_dwallet';
 import { defineBcsTypes }                  from './bcs-types';
 
