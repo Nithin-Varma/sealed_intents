@@ -95,6 +95,9 @@ importers:
       shadcn:
         specifier: ^4.4.0
         version: 4.4.0(@types/node@20.19.39)(typescript@5.9.3)
+      snarkjs:
+        specifier: ^0.7.6
+        version: 0.7.6
       stream-browserify:
         specifier: ^3.0.0
         version: 3.0.0
