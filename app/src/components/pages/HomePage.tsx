@@ -178,13 +178,13 @@ export default function HomePage({ setPage, connected: _connected }: HomePagePro
               <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "4px 4px 4px 10px", background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: 999, fontSize: 11.5, color: "var(--text-mute)", marginBottom: 24 }}>
                 <PulseDot color="var(--pos)" size={5} />
                 <span>Live on Solana devnet</span>
-                <span style={{ padding: "3px 8px", background: "var(--iris-25)", border: "1px solid var(--iris-100)", borderRadius: 999, fontSize: 10.5, color: "var(--iris-300)", marginLeft: 4 }}>v4 · refresh</span>
+                {/* <span style={{ padding: "3px 8px", background: "var(--iris-25)", border: "1px solid var(--iris-100)", borderRadius: 999, fontSize: 10.5, color: "var(--iris-300)", marginLeft: 4 }}>v4 · refresh</span> */}
               </div>
               <h1 className="hero-h1" style={{ fontSize: 64, fontWeight: 430, letterSpacing: "-0.045em", lineHeight: 1.02, color: "var(--text)", marginBottom: 20 }}>
-                Your swap price<br />is nobody's business.
+                Swap without<br />showing your hand.
               </h1>
               <p style={{ fontSize: 17, lineHeight: 1.55, color: "var(--text-mute)", maxWidth: 480, marginBottom: 28, letterSpacing: "-0.005em" }}>
-                Every swap on every DEX leaks your minimum price to market makers — they fill you at your floor and pocket the rest. parleySwap encrypts your intent. Solvers bid blind. You capture the surplus they used to steal.
+                Every swap on Solana leaks your price before it fills. Bots front-run it, you eat the loss. parleySwap seals your intent — solvers bid blind, MEV bots see nothing.
               </p>
               <div style={{ display: "flex", gap: 10, marginBottom: 32, flexWrap: "wrap" }}>
                 <Link href="/swap" className="btn btn-primary btn-xl" style={{ minWidth: 140, display: "inline-flex", alignItems: "center", gap: 8 }}>Open swap →</Link>
