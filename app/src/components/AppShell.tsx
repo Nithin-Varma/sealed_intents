@@ -42,7 +42,7 @@ export default function AppShell() {
       case "swap":    return <SwapPage connected={connected} setPage={setPage} />;
       case "intents": return <MyIntentsPage />;
       case "privacy": return <PrivacyPage />;
-      case "auction": return <AuctionPage />;
+      // case "auction": return <AuctionPage />;
       default:        return <HomePage setPage={setPage} connected={connected} />;
     }
   };
@@ -50,7 +50,8 @@ export default function AppShell() {
   return (
     <>
       <Nav />
-      <div className="app-main">
+      <div className="app-main ">
+      <div className="bg-aurora" />
         {renderPage()}
       </div>
     </>

@@ -170,7 +170,7 @@ export default function HomePage({ setPage, connected: _connected }: HomePagePro
     <div>
       {/* HERO */}
       <section className="hero-section" style={{ position: "relative", padding: "48px 24px 64px", overflow: "hidden" }}>
-        <div className="bg-aurora" />
+        
         <div className="container" style={{ position: "relative", zIndex: 1 }}>
           <div className="grid-hero">
             {/* Left: copy */}
@@ -178,13 +178,13 @@ export default function HomePage({ setPage, connected: _connected }: HomePagePro
               <div style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "4px 4px 4px 10px", background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: 999, fontSize: 11.5, color: "var(--text-mute)", marginBottom: 24 }}>
                 <PulseDot color="var(--pos)" size={5} />
                 <span>Live on Solana devnet</span>
-                <span style={{ padding: "3px 8px", background: "var(--iris-25)", border: "1px solid var(--iris-100)", borderRadius: 999, fontSize: 10.5, color: "var(--iris-300)", marginLeft: 4 }}>v4 · refresh</span>
+                {/* <span style={{ padding: "3px 8px", background: "var(--iris-25)", border: "1px solid var(--iris-100)", borderRadius: 999, fontSize: 10.5, color: "var(--iris-300)", marginLeft: 4 }}>v4 · refresh</span> */}
               </div>
               <h1 className="hero-h1" style={{ fontSize: 64, fontWeight: 430, letterSpacing: "-0.045em", lineHeight: 1.02, color: "var(--text)", marginBottom: 20 }}>
-                The dark pool<br />for Solana.
+                Swap without<br />showing your hand.
               </h1>
               <p style={{ fontSize: 17, lineHeight: 1.55, color: "var(--text-mute)", maxWidth: 480, marginBottom: 28, letterSpacing: "-0.005em" }}>
-                parleySwap turns every swap into a sealed-bid auction. Your minimum fill stays encrypted. Solvers bid blind. You get the best price — without ever showing your hand to the mempool.
+                Every swap on Solana leaks your price before it fills. Bots front-run it, you eat the loss. parleySwap seals your intent — solvers bid blind, MEV bots see nothing.
               </p>
               <div style={{ display: "flex", gap: 10, marginBottom: 32, flexWrap: "wrap" }}>
                 <Link href="/swap" className="btn btn-primary btn-xl" style={{ minWidth: 140, display: "inline-flex", alignItems: "center", gap: 8 }}>Open swap →</Link>
@@ -285,8 +285,8 @@ export default function HomePage({ setPage, connected: _connected }: HomePagePro
           <div className="jewel cta-inner">
             <div style={{ position: "absolute", inset: 0, background: "radial-gradient(circle at 80% 50%,rgba(167,139,250,0.10),transparent 60%)", pointerEvents: "none" }} />
             <div style={{ position: "relative" }}>
-              <h2 style={{ fontSize: 30, fontWeight: 430, letterSpacing: "-0.03em", marginBottom: 10 }}>Stop leaking value to the mempool.</h2>
-              <p style={{ fontSize: 14.5, color: "var(--text-mute)", maxWidth: 520 }}>Submit a sealed intent in under 30 seconds. No KYC, no custody, no slippage games.</p>
+              <h2 style={{ fontSize: 30, fontWeight: 430, letterSpacing: "-0.03em", marginBottom: 10 }}>Stop handing solvers your floor price.</h2>
+              <p style={{ fontSize: 14.5, color: "var(--text-mute)", maxWidth: 520 }}>Sealed intent in 30 seconds. From any chain, to any Solana address. No bridge, no KYC, no leaks.</p>
             </div>
             <div style={{ display: "flex", gap: 8, position: "relative" }}>
               <Link href="/swap" className="btn btn-primary btn-xl" style={{ display: "inline-flex", alignItems: "center" }}>Open swap</Link>

@@ -13,7 +13,7 @@ const NAV_ITEMS = [
   { id: "swap",    label: "Swap",    href: "/swap" },
   { id: "intents", label: "Intents", href: "/my-intents" },
   { id: "privacy", label: "Privacy", href: "/privacy" },
-  { id: "auction", label: "Auction", href: "/auction" },
+  // { id: "auction", label: "Auction", href: "/auction" },
 ];
 
 function pathToId(pathname: string): string {
@@ -155,7 +155,7 @@ export default function Nav() {
       >
         <div
           className="container"
-          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: 56, padding: "0 24px" }}
+          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", height: 72, padding: "0 24px" }}
         >
           {/* Logo */}
           <Link href="/" style={{ display: "flex", alignItems: "center", gap: 9, background: "none", border: "none", cursor: "pointer", padding: 0, textDecoration: "none" }}>
@@ -169,7 +169,7 @@ export default function Nav() {
           {/* Center nav pill — desktop only */}
           <div
             className="nav-pill"
-            style={{ gap: 2, padding: 3, background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)" }}
+            style={{ gap: 32, padding: 4, background: "var(--bg-elev-1)", border: "1px solid var(--hair-strong)", borderRadius: "var(--r-4)" }}
           >
             {NAV_ITEMS.map((item) => {
               const active = activeId === item.id;
